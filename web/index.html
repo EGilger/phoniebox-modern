@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1f7a4d">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Phoniebox - an RFID jukebox for a Raspberry Pi">
+  <title>Phoniebox</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="appbar">
+    <div class="appbar-text">
+      <h1 id="header-title">Phoniebox</h1>
+      <div class="sub" id="header-sub"></div>
+    </div>
+    <span class="chip" id="conn">…</span>
+  </header>
+
+  <div id="banner" hidden>Cannot reach the box — retrying…</div>
+
+  <main id="main">
+    <div class="card">
+      <h2>Loading</h2>
+      <p class="muted">Talking to the box…</p>
+    </div>
+  </main>
+
+  <nav class="tabbar" id="nav" aria-label="Main"></nav>
+  <div id="toasts" aria-live="polite" aria-atomic="false"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

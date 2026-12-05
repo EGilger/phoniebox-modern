@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Local configuration: these hold the parent PIN hash and the Samba password.
+config/
+*.local.yaml
+secrets/
+
+# Logs and runtime data
+*.log
+logs/
+backups/
+*.tar.gz
+!installer/templates/*.tar.gz
+
+# Node (only tools/simulate.js is used, nothing is installed)
+node_modules/
+package-lock.json
+
+# Editors and OS files
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini

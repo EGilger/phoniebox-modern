@@ -1,0 +1,158 @@
+# phoniebox-modern
+
+An RFID jukebox for a Raspberry Pi 4, built for **modern Raspberry Pi OS**.
+Swipe a card on a reader, music plays; swipe an audiobook card and it continues
+where it stopped. Everything is managed from a phone.
+
+This is a fork of [MiczFlor/RPi-Jukebox-RFID](https://github.com/MiczFlor/RPi-Jukebox-RFID)
+(Phoniebox v2 / future3). It keeps the idea and drops the parts that no longer
+install on Bookworm or Trixie: a Python package in a virtualenv, MPD over its
+own protocol, a FastAPI service, and a phone-first web UI.
+
+> **Status: not yet tested on real hardware.** The backend, the playback rules,
+> the installer logic and the RC522 driver are covered by 115 automated tests on
+> a development PC (simulated SPI chip, fake player). SPI wiring, every audio
+> output, Bluetooth, Samba, systemd and resume-after-power-cut are **untested on
+> a Pi** until you run [the hardware checklist](docs/HARDWARE-TEST-CHECKLIST.md).
+
+## What it does
+
+- **Cards** play a folder, a playlist, a web radio stream or a podcast feed.
+- **Per card, editable in the UI**: resume vs restart, hold vs swipe, what the
+  second swipe does, shuffle, repeat.
+- **Resume** keeps track *and* second, survives reboots and power loss.
+- **Audio output** selectable in the UI: 3.5 mm jack, USB sound card, I2S amp
+  (MAX98357A) or a Bluetooth speaker.
+- **Library** with upload from a phone or PC (several files, drag and drop),
+  folders, rename, move, delete, and an automatic MPD rescan.
+- **Kid mode**: a big-button screen with only the controls a child needs.
+- **Test mode**: type a card ID and see what the box would do — no reader needed.
+- **Diagnostics**: OS, architecture mismatch, SPI, reader, audio, services, logs.
+- **Backup and restore** of settings, cards and resume positions.
+
+## Supported
+
+| | |
+|---|---|
+| Hardware | Raspberry Pi 4 (Pi 5 and Zero 2 W untested) |
+| OS | Raspberry Pi OS Lite **Bookworm (12)** and **Trixie (13)**, 32-bit and 64-bit |
+| Reader | **RC522** over SPI (13.56 MHz, ISO 14443A: MIFARE Classic, NTAG) |
+| Reader (alt.) | USB HID readers that type a card ID |
+| Playback | MPD, on top of ALSA |
+| Audio out | 3.5 mm jack, USB sound card, I2S amp (MAX98357A), Bluetooth speaker |
+| Web UI | any modern phone browser at `http://phoniebox.local` |
+
+### Not supported
+
+- **FeliCa cards (e.g. a Suica card) do not work with the RC522.** The RC522 is
+  an ISO 14443A reader; FeliCa is a different standard at 13.56 MHz. No setting
+  can change that — use an NFC reader that speaks FeliCa (e.g. PN532 in FeliCa
+  mode) if you need those cards.
+- ISO 14443B cards (e.g. some ID cards) — also out of reach of the RC522.
+- Raspberry Pi OS **Bullseye** and older: the installer refuses them.
+
+## Install
+
+```bash
+git clone https://github.com/<you>/phoniebox-modern.git
+cd phoniebox-modern
+sudo installer/install.sh --check     # pre-flight checks, changes nothing
+sudo installer/install.sh             # interactive install
+```
+
+The installer checks the OS, the kernel/userland architecture, SPI, disk space
+and network **before changing anything**, then installs into a virtualenv, sets
+up MPD, Samba, mDNS and systemd, and prints the URL. It is safe to run again:
+`sudo installer/install.sh --yes` repairs or upgrades and keeps your music,
+cards and settings.
+
+Full options (non-interactive `--config file.yaml`, `--offline`, tmux, uninstall)
+are in [installer/README.md](installer/README.md).
+
+After a reboot, open `http://phoniebox.local`, set a parent PIN, then go to
+**Cards** and assign a folder to a card.
+
+## RC522 wiring (Pi 4, 40-pin header)
+
+**Use 3.3 V only.** The RC522 is a 3.3 V module; 5 V on VCC or on a signal pin
+damages it and can damage the Pi.
+
+| RC522 pin | Pi physical pin | BCM | Note |
+|---|---|---|---|
+| SDA / SS / CS | 24 | 8 | SPI0 CE0 (use pin 26 / CE1 with `spi_device: 1`) |
+| SCK | 23 | 11 | SPI0 SCLK |
+| MOSI | 19 | 10 | SPI0 MOSI |
+| MISO | 21 | 9 | SPI0 MISO |
+| IRQ | 18 | 24 | optional, polling is used when unset |
+| GND | 6 | — | ground |
+| RST | 22 | 25 | reset |
+| 3.3V | 1 (or 17) | — | **3.3 V, never 5 V** |
+
+Enable SPI once: `sudo raspi-config` → Interface Options → SPI, or let the
+installer add `dtparam=spi=on` to `/boot/firmware/config.txt` and reboot.
+
+I2S amplifier (MAX98357A), for reference: DIN → GPIO21 (pin 40), BCLK → GPIO18
+(pin 12), LRC → GPIO19 (pin 35), Vin → 5 V, GND → GND.
+
+## Run the tests
+
+```bash
+python -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+.venv/bin/pytest -q          # 115 passed
+```
+
+Try the rules without a Pi:
+
+```bash
+.venv/bin/phoniebox serve --fake --port 8080
+node tools/simulate.js A1B2C3D4 --hold --remove
+```
+
+## Project layout
+
+```
+src/phoniebox/   backend: policy (pure rules), engine, MPD player, readers,
+                 library, cards, progress, settings, audio, timers, backup,
+                 diagnostics, FastAPI app, daemon and CLI
+web/             the phone UI: index.html, style.css, app.js (no build step)
+installer/       install.sh, uninstall.sh, systemd units, templates
+tests/           115 tests
+docs/            API reference, architecture, hardware checklist
+hardware-tests/  scripts to run on the Pi
+tools/           card simulator for a running box
+```
+
+## Documentation
+
+- [installer/README.md](installer/README.md) — install, upgrade, uninstall
+- [docs/architecture/](docs/architecture/) — modules, and the path from a card
+  scan to sound
+- [docs/api/API.md](docs/api/API.md) — every endpoint (live docs at `/api/docs`)
+- [docs/HARDWARE-TEST-CHECKLIST.md](docs/HARDWARE-TEST-CHECKLIST.md) — what to
+  test on a real Pi
+- [hardware-tests/](hardware-tests/) — the same checks as runnable scripts
+
+## Migrating from Phoniebox v2
+
+Phoniebox v2 keeps its data in `/home/pi/RPi-Jukebox-RFID/settings` (a
+`cards.yaml`-style `rfid.yaml`, plus `Audio_Folders`). This fork does not read
+those files. Migrating is a copy job:
+
+1. Copy the music: `shared/audio` in this fork replaces `shared/audiofolders`
+   in v2. Folder names become the card targets.
+2. Recreate the cards in the web UI (**Cards → Assign to a folder**), or write
+   `config/cards.yaml` by hand — the format is documented at the top of that
+   file.
+3. v2's per-card *playback* switches (`playback`, `repeat`, `shuffle`) map to
+   `mode`, `resume`, `repeat` and `shuffle` in this fork.
+4. Stop and disable v2 before installing: `sudo systemctl disable --now
+   phoniebox-rfid-reader phoniebox-gpio-buttons` (names vary by version), and
+   remove its autostart entry. Two readers on the same SPI bus cannot work.
+
+There is no automatic importer; a script that reads v2's `rfid.yaml` and writes
+`cards.yaml` is on the wish list, not in this tree.
+
+## License
+
+MIT — see [LICENSE](LICENSE). The fork keeps the upstream attribution.

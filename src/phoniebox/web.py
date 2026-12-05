@@ -1,0 +1,614 @@
+"""HTTP + websocket API server (FastAPI + uvicorn).
+
+The web UI in ``web/`` is *only* a client of this API: every button the child
+page or the admin page offers maps to one endpoint documented in
+``docs/api/API.md`` and in the live OpenAPI page at ``/api/docs``.
+
+Security model, in one paragraph: the jukebox lives on a home LAN, so the
+read/write API is open on that LAN by default - that is the product (a child
+must be able to swipe a card without a login). System-level actions that could
+hurt (audio output change, Wi-Fi, backup restore, deleting library content,
+card administration) are behind the optional parent PIN. The PIN is stored as
+a PBKDF2 hash; a successful check sets a signed, HttpOnly cookie. The app runs
+as a normal user, never as root.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import os
+import time
+from pathlib import Path
+from typing import Optional
+
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import __version__, backup, diagnostics, policy
+from .audio import AudioManager
+from .cards import CardError, CardRecord, normalise_uid
+from .library import Library, LibraryError
+from .settings import SettingsError, password_hash, password_matches
+
+logger = logging.getLogger(__name__)
+
+COOKIE_NAME = "phoniebox_admin"
+COOKIE_MAX_AGE = 60 * 60 * 12
+
+
+class WebSocketHub:
+    """Broadcasts state changes (player status, card scans) to every open UI."""
+
+    def __init__(self):
+        self._clients: set[WebSocket] = set()
+
+    async def connect(self, websocket: WebSocket) -> None:
+        await websocket.accept()
+        self._clients.add(websocket)
+
+    def disconnect(self, websocket: WebSocket) -> None:
+        self._clients.discard(websocket)
+
+    async def broadcast(self, payload: dict) -> None:
+        message = json.dumps(payload, default=str)
+        dead = []
+        for client in list(self._clients):
+            try:
+                await client.send_text(message)
+            except Exception:  # noqa: BLE001
+                dead.append(client)
+        for client in dead:
+            self._clients.discard(client)
+
+    @property
+    def count(self) -> int:
+        return len(self._clients)
+
+
+def _broadcast(hub: "WebSocketHub", payload: dict) -> None:
+    """Fire-and-forget broadcast that also works outside a running loop (tests)."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    loop.create_task(hub.broadcast(payload))
+
+
+def _secret(settings) -> bytes:
+    """Signing secret for the admin cookie: derived from the PIN hash."""
+    return ("phoniebox|" + (settings.get("web.parent_pin_hash") or "no-pin")).encode("utf-8")
+
+
+def _make_token(settings) -> str:
+    stamp = str(int(time.time()))
+    signature = hmac.new(_secret(settings), stamp.encode(), hashlib.sha256).hexdigest()
+    return f"{stamp}.{signature}"
+
+
+def _token_valid(settings, token: Optional[str]) -> bool:
+    if not token or "." not in token:
+        return False
+    stamp, signature = token.split(".", 1)
+    expected = hmac.new(_secret(settings), stamp.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(signature, expected):
+        return False
+    try:
+        return (time.time() - int(stamp)) < COOKIE_MAX_AGE
+    except ValueError:
+        return False
+
+
+def create_app(context) -> FastAPI:
+    """Build the FastAPI app around a :class:`phoniebox.daemon.Context`."""
+    settings = context.settings
+    cards = context.cards
+    engine = context.engine
+    hub = WebSocketHub()
+    audio = AudioManager(settings, asoundrc=context.paths.home / ".asoundrc")
+    web_dir = Path(context.paths.web_dir)
+
+    app = FastAPI(
+        title="Phoniebox Modern API",
+        version=__version__,
+        description="REST + websocket API. The web UI is only a client of this API.",
+    )
+    app.state.hub = hub
+    app.state.context = context
+
+    # The UI is normally served by this same app (same origin, no CORS needed).
+    # It is only relaxed when someone deliberately sets PHONIEBOX_UI_ORIGINS
+    # - e.g. the preview page, or a development server on another port.
+    origins = [o.strip() for o in os.environ.get("PHONIEBOX_UI_ORIGINS", "").split(",") if o.strip()]
+    if origins:
+        from fastapi.middleware.cors import CORSMiddleware
+
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+
+    # ------------------------------------------------------------------ auth
+    def pin_set() -> bool:
+        return bool(settings.get("web.parent_pin_hash"))
+
+    def is_admin(request: Request) -> bool:
+        if not pin_set():
+            return True
+        return _token_valid(settings, request.cookies.get(COOKIE_NAME))
+
+    def require_admin(request: Request) -> None:
+        if not is_admin(request):
+            raise HTTPException(status_code=403, detail="parent PIN required")
+
+    def require_admin_if_pin(request: Request) -> None:
+        require_admin(request)
+
+    def kid_allowed(action: str) -> bool:
+        return bool(settings.get(f"kid_mode.{action}", False))
+
+    # ------------------------------------------------------------- meta / ui
+    @app.get("/api/health")
+    def health():
+        return {"status": "ok", "version": __version__}
+
+    @app.get("/api/info")
+    def info(request: Request):
+        return {
+            "version": __version__,
+            "box_name": settings.get("box.name"),
+            "mdns": f"{settings.get('box.mdns_hostname')}.local",
+            "pin_required": pin_set(),
+            "is_admin": is_admin(request),
+            "kid_mode": settings.section("kid_mode"),
+            "reader_type": settings.get("reader.type"),
+            "fake_mode": context.fake_mode,
+        }
+
+    # ---------------------------------------------------------------- player
+    @app.get("/api/player")
+    def player_status():
+        return engine.status()
+
+    @app.get("/api/player/tracks")
+    def player_tracks():
+        status = engine.player.get_status()
+        return {"tracks": engine.session_tracks, "current": status.track_index}
+
+    @app.post("/api/player/play")
+    def player_play():
+        engine.player.play()
+        context.timers.activity()
+        return engine.status()
+
+    @app.post("/api/player/pause")
+    def player_pause():
+        engine.player.pause()
+        engine._save_position(engine.player.get_status(), force=True)  # noqa: SLF001 - same package
+        return engine.status()
+
+    @app.post("/api/player/toggle")
+    def player_toggle():
+        engine.player.toggle_pause()
+        return engine.status()
+
+    @app.post("/api/player/next")
+    def player_next():
+        engine.player.next()
+        return engine.status()
+
+    @app.post("/api/player/previous")
+    def player_previous():
+        engine.player.previous()
+        return engine.status()
+
+    @app.post("/api/player/seek")
+    def player_seek(payload: dict):
+        try:
+            engine.player.seek(int(payload.get("track_index", 0)), float(payload.get("position", 0)))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return engine.status()
+
+    @app.post("/api/player/volume")
+    def player_volume(payload: dict):
+        try:
+            volume = engine.set_volume(int(payload.get("volume", 0)))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"volume": volume}
+
+    # ---------------------------------------------------------------- library
+    def current_library() -> Library:
+        """The library follows the settings, so a changed audio_dir takes effect at once."""
+        section = settings.section("library")
+        return Library(
+            audio_dir=Path(section.get("audio_dir") or context.paths.audio_dir),
+            playlists_dir=Path(section.get("playlists_dir") or context.paths.playlists_dir),
+            allowed_extensions=section.get("allowed_extensions") or [".mp3"],
+        )
+
+    def _lib_call(function, *args, **kwargs):
+        try:
+            return function(*args, **kwargs)
+        except LibraryError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/library")
+    def library_list(path: str = ""):
+        return _lib_call(current_library().list_dir, path)
+
+    @app.get("/api/library/tree")
+    def library_tree():
+        return {"folders": current_library().tree()}
+
+    @app.get("/api/library/playlists")
+    def library_playlists():
+        return {"playlists": current_library().playlists()}
+
+    @app.post("/api/library/folder")
+    def library_folder(payload: dict, request: Request = None):  # type: ignore[assignment]
+        require_admin_if_pin(request)
+        name = payload.get("name", "")
+        parent = payload.get("parent", "")
+        return {"path": _lib_call(current_library().create_folder, parent, name)}
+
+    @app.post("/api/library/rename")
+    def library_rename(payload: dict, request: Request):
+        require_admin_if_pin(request)
+        return {"path": _lib_call(current_library().rename, payload.get("path", ""), payload.get("name", ""))}
+
+    @app.post("/api/library/move")
+    def library_move(payload: dict, request: Request):
+        require_admin_if_pin(request)
+        return {"path": _lib_call(current_library().move, payload.get("path", ""), payload.get("destination", ""))}
+
+    @app.post("/api/library/delete")
+    def library_delete(payload: dict, request: Request):
+        """Deleting content is always admin-only and needs ``confirm: true``."""
+        require_admin(request)
+        if payload.get("confirm") is not True:
+            raise HTTPException(status_code=400, detail="deleting needs {'confirm': true}")
+        _lib_call(current_library().delete, payload.get("path", ""))
+        context.request_rescan()
+        return {"deleted": payload.get("path", "")}
+
+    @app.post("/api/library/upload")
+    async def library_upload(request: Request, files: list[UploadFile], path: str = ""):
+        max_bytes = int(settings.get("library.upload_max_mb", 4096)) * 1024 * 1024
+        saved = []
+        total = 0
+        for upload in files:
+            total += 0
+            data = await upload.read()
+            if total + len(data) > max_bytes:
+                raise HTTPException(status_code=413, detail=f"upload exceeds {max_bytes // 1024 // 1024} MB")
+            total += len(data)
+            import io
+
+            try:
+                saved.append(_lib_call(current_library().save_upload, path, upload.filename or "upload.bin", io.BytesIO(data)))
+            except LibraryError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if settings.get("library.rescan_after_upload", True):
+            context.request_rescan()
+        return {"saved": saved, "bytes": total}
+
+    @app.post("/api/library/rescan")
+    def library_rescan():
+        return context.request_rescan()
+
+    @app.get("/api/library/rescan")
+    def library_rescan_status():
+        return context.rescan_status()
+
+    # ------------------------------------------------------------------ cards
+    def _card_payload(record) -> dict:
+        """A card as the UI needs it: settings, combined-setting warnings, position."""
+        item = record.to_dict()
+        item["uid"] = record.uid
+        item["warnings"] = [
+            {"code": w.code, "message": w.message, "field": w.field}
+            for w in policy.card_warnings(engine.config_for(record))
+        ]
+        progress = context.progress.get(record.uid)
+        item["progress"] = {"track_index": progress.track_index, "position": progress.position}
+        return item
+
+    @app.get("/api/cards")
+    def cards_list():
+        return {"cards": [_card_payload(record) for record in cards.all()]}
+
+    @app.get("/api/cards/last")
+    def cards_last():
+        return {"uid": engine.last_scanned_uid}
+
+    @app.get("/api/cards/{uid}")
+    def cards_get(uid: str):
+        record = cards.get(uid)
+        if record is None:
+            raise HTTPException(status_code=404, detail=f"card {uid} is not registered")
+        return _card_payload(record)
+
+    @app.put("/api/cards/{uid}")
+    def cards_put(uid: str, payload: dict, request: Request):
+        require_admin_if_pin(request)
+        partial = bool(payload.pop("partial", False))
+        try:
+            record = cards.upsert(uid, payload, partial=partial)
+        except CardError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _broadcast(hub, {"type": "cards_changed", "uid": record.uid})
+        return _card_payload(record)
+
+    @app.delete("/api/cards/{uid}")
+    def cards_delete(uid: str, request: Request):
+        require_admin(request)
+        if not cards.delete(uid):
+            raise HTTPException(status_code=404, detail="card not found")
+        return {"deleted": uid}
+
+    # ------------------------------------------------------------- playback defaults
+    @app.get("/api/settings")
+    def settings_get():
+        data = settings.as_dict()
+        data["web"] = dict(data["web"], parent_pin_hash="***" if data["web"].get("parent_pin_hash") else "")
+        data["samba"] = dict(data["samba"], password="***" if data["samba"].get("password") else "")
+        playback = settings.section("playback")
+        data["warnings"] = [
+            {"code": w.code, "message": w.message, "field": w.field}
+            for w in policy.settings_warnings(policy.Defaults(
+                mode=playback["default_mode"], resume=playback["default_resume"],
+                second_swipe=playback["default_second_swipe"],
+            ))
+        ]
+        data["problems"] = settings.problems
+        return data
+
+    @app.patch("/api/settings")
+    def settings_patch(payload: dict, request: Request):
+        require_admin(request)
+        try:
+            settings.update(payload)
+        except SettingsError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        context.on_settings_changed(payload)
+        return {"ok": True}
+
+    @app.post("/api/settings/pin")
+    def settings_pin(payload: dict, request: Request):
+        new_pin = str(payload.get("pin", ""))
+        current = str(payload.get("current_pin", ""))
+        if pin_set() and not password_matches(current, settings.get("web.parent_pin_hash")):
+            raise HTTPException(status_code=403, detail="current PIN is wrong")
+        if new_pin and (not new_pin.isdigit() or not 4 <= len(new_pin) <= 8):
+            raise HTTPException(status_code=400, detail="the PIN must be 4 to 8 digits")
+        settings.update({"web": {"parent_pin_hash": password_hash(new_pin) if new_pin else ""}})
+        return {"pin_set": bool(new_pin)}
+
+    @app.post("/api/session")
+    def session_login(payload: dict, response: Response):
+        pin = str(payload.get("pin", ""))
+        stored = settings.get("web.parent_pin_hash")
+        if stored and not password_matches(pin, stored):
+            raise HTTPException(status_code=403, detail="wrong PIN")
+        response.set_cookie(COOKIE_NAME, _make_token(settings), max_age=COOKIE_MAX_AGE,
+                            httponly=True, samesite="lax")
+        return {"is_admin": True}
+
+    @app.delete("/api/session")
+    def session_logout(response: Response):
+        response.delete_cookie(COOKIE_NAME)
+        return {"is_admin": not pin_set()}
+
+    # -------------------------------------------------------------- kid mode
+    @app.get("/api/kid/state")
+    def kid_state():
+        playback = settings.section("playback")
+        return {
+            "allowed": settings.section("kid_mode"),
+            "playback": {
+                "default_mode": playback["default_mode"],
+                "default_resume": playback["default_resume"],
+                "default_second_swipe": playback["default_second_swipe"],
+                "default_shuffle": playback["default_shuffle"],
+            },
+            "player": engine.status(),
+        }
+
+    @app.patch("/api/kid/playback")
+    def kid_playback(payload: dict):
+        """The only settings a child may change - and only the allowed ones."""
+        allowed_keys = {
+            "default_mode": "allow_mode_toggle",
+            "default_resume": "allow_resume_toggle",
+            "default_second_swipe": "allow_second_swipe_toggle",
+            "default_shuffle": "allow_shuffle_toggle",
+        }
+        patch = {}
+        for key, value in payload.items():
+            if key not in allowed_keys:
+                raise HTTPException(status_code=400, detail=f"{key} cannot be changed in kid mode")
+            if not kid_allowed(allowed_keys[key]):
+                raise HTTPException(status_code=403, detail=f"{key} is locked by the parent")
+            patch[key] = value
+        try:
+            settings.update({"playback": patch})
+        except SettingsError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return kid_state()
+
+    # ------------------------------------------------------------- test mode
+    @app.post("/api/test/card")
+    def test_card(payload: dict):
+        """Simulate a card scan exactly as the reader would report it."""
+        uid = payload.get("uid", "")
+        try:
+            uid = normalise_uid(uid)
+        except CardError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        context.timers.activity()
+        result = engine.card_present(uid)
+        if payload.get("hold"):
+            context.simulated_present = uid
+        _broadcast(hub, {"type": "card", "uid": uid, "result": result})
+        return result
+
+    @app.post("/api/test/remove")
+    def test_remove(payload: dict):
+        uid = payload.get("uid") or context.simulated_present
+        if not uid:
+            raise HTTPException(status_code=400, detail="no card is simulated as present")
+        context.simulated_present = None
+        return engine.card_removed(uid)
+
+    # -------------------------------------------------------------- settings extras
+    @app.get("/api/audio")
+    def audio_get():
+        return audio.current()
+
+    @app.post("/api/audio")
+    def audio_post(payload: dict, request: Request):
+        require_admin(request)
+        try:
+            return audio.apply(
+                payload.get("output", "jack"),
+                device_name=payload.get("device_name", ""),
+                bluetooth_mac=payload.get("bluetooth_mac", ""),
+                i2s_overlay=payload.get("i2s_overlay", "max98357a"),
+                apply_now=bool(payload.get("apply_now", False)),
+            )
+        except (ValueError, SettingsError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/timers/sleep")
+    def timers_sleep(payload: dict):
+        minutes = int(payload.get("minutes", 0))
+        context.timers.set_sleep_timer(minutes)
+        settings.update({"timers": {"sleep_timer_minutes": max(0, minutes)}})
+        return context.timers.state()
+
+    @app.get("/api/timers")
+    def timers_get():
+        return context.timers.state()
+
+    @app.get("/api/wifi/status")
+    def wifi_status():
+        return diagnostics.network()
+
+    @app.get("/api/wifi/networks")
+    def wifi_networks():
+        import subprocess
+
+        try:
+            output = subprocess.run(
+                ["nmcli", "-t", "-f", "SSID,SECURITY,SIGNAL", "device", "wifi", "list"],
+                capture_output=True, text=True, timeout=20,
+            ).stdout
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise HTTPException(status_code=503, detail=f"NetworkManager is not available: {exc}") from exc
+        networks = []
+        for line in output.splitlines():
+            parts = line.split(":")
+            if len(parts) >= 3 and parts[0]:
+                networks.append({"ssid": parts[0], "security": parts[1], "signal": int(parts[2] or 0)})
+        return {"networks": networks}
+
+    @app.post("/api/wifi/connect")
+    def wifi_connect(payload: dict, request: Request):
+        require_admin(request)
+        import subprocess
+
+        ssid = str(payload.get("ssid", ""))
+        password = str(payload.get("password", ""))
+        if not ssid:
+            raise HTTPException(status_code=400, detail="ssid is required")
+        command = ["nmcli", "device", "wifi", "connect", ssid]
+        if password:
+            command += ["password", password]
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=90)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        if result.returncode != 0:
+            raise HTTPException(status_code=400, detail=result.stderr.strip() or "connection failed")
+        return {"connected": True, "output": result.stdout.strip()}
+
+    # ------------------------------------------------------------ diagnostics
+    @app.get("/api/diagnostics")
+    def diagnostics_get(lines: int = 200):
+        lines = max(20, min(int(lines), 2000))
+        payload = diagnostics.collect(
+            context.reader.status() if context.reader else None,
+            {"output": settings.get("audio.output"), "cards": audio.current()["available"]["alsa_cards"]},
+            __version__,
+        )
+        payload["logs"] = diagnostics.recent_logs(lines)
+        payload["resume"] = context.progress.all()
+        payload["playback_rules"] = {
+            "defaults": settings.section("playback"),
+            "reader": settings.section("reader"),
+        }
+        payload["websocket_clients"] = hub.count
+        return payload
+
+    # ---------------------------------------------------------------- backup
+    @app.get("/api/backup")
+    def backup_download():
+        path = backup.create_backup(context.paths.config_dir)
+        return FileResponse(path, filename=path.name, media_type="application/gzip")
+
+    @app.post("/api/restore")
+    async def restore_upload(file: UploadFile, dry_run: bool = True, request: Request = None):  # type: ignore[assignment]
+        require_admin(request)
+        import tempfile
+
+        with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as handle:
+            handle.write(await file.read())
+            temp_path = Path(handle.name)
+        try:
+            summary = backup.restore_backup(temp_path, context.paths.config_dir, dry_run=dry_run)
+        except backup.BackupError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            temp_path.unlink(missing_ok=True)
+        if not dry_run:
+            context.reload_from_disk()
+        summary["restart_required"] = not dry_run
+        return summary
+
+    # ------------------------------------------------------------- websocket
+    @app.websocket("/api/ws")
+    async def websocket_endpoint(websocket: WebSocket):
+        await hub.connect(websocket)
+        try:
+            await websocket.send_text(json.dumps({"type": "status", "data": engine.status()}, default=str))
+            while True:
+                message = await websocket.receive_text()
+                if message == "ping":
+                    await websocket.send_text(json.dumps({"type": "pong", "t": time.time()}))
+        except WebSocketDisconnect:
+            hub.disconnect(websocket)
+        except Exception:  # noqa: BLE001
+            hub.disconnect(websocket)
+
+    @app.get("/api/docs", include_in_schema=False)
+    def api_docs_redirect():
+        return JSONResponse({"openapi": "/openapi.json", "swagger": "/docs", "redoc": "/redoc"})
+
+    # --------------------------------------------------------------- static
+    if web_dir.is_dir():
+        app.mount("/", StaticFiles(directory=str(web_dir), html=True), name="web")
+    else:
+        logger.warning("web folder %s not found - serving API only", web_dir)
+
+    return app

@@ -1,0 +1,33 @@
+[Unit]
+Description=Phoniebox web UI and card reader
+Documentation=https://github.com/<you>/phoniebox-modern
+After=network-online.target sound.target mpd.service
+Wants=network-online.target
+Requires=mpd.service
+
+[Service]
+Type=simple
+User=@@SERVICE_USER@@
+Group=@@SERVICE_GROUP@@
+SupplementaryGroups=audio spi gpio i2c plugdev
+WorkingDirectory=@@HOME_DIR@@/app
+Environment=PYTHONUNBUFFERED=1
+Environment=PB_HOME=@@HOME_DIR@@
+Environment=HOME=@@HOME_DIR@@
+# No root, no new privileges: the service may only touch its own folder.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=@@HOME_DIR@@
+ExecStart=@@HOME_DIR@@/venv/bin/phoniebox serve --home @@HOME_DIR@@
+Restart=always
+RestartSec=5
+# A crash loop must not hammer the SD card: give up after 5 tries in 5 minutes.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+StandardOutput=append:@@HOME_DIR@@/logs/web.log
+StandardError=append:@@HOME_DIR@@/logs/web.log
+
+[Install]
+WantedBy=multi-user.target

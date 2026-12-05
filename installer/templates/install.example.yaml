@@ -1,0 +1,52 @@
+# Configuration read by `installer/install.sh --config <file>`.
+#
+# Every key is optional: anything missing keeps the default shown here.
+# Unknown keys are an error, so a typo cannot silently disable a feature.
+
+# --- the box ---------------------------------------------------------------
+box_name: Phoniebox
+mdns_hostname: phoniebox          # answers at http://phoniebox.local
+timezone: ""                      # e.g. Europe/Berlin; empty keeps the Pi's setting
+language: en
+
+# --- where things live -----------------------------------------------------
+# Leave empty for /home/phoniebox/phoniebox
+home: ""
+# user owning the files and running the services
+service_user: phoniebox
+
+# --- audio -----------------------------------------------------------------
+# jack | usb | i2s | bluetooth
+audio_output: jack
+# for audio_output: usb - the ALSA card name as shown by `aplay -l`, e.g. "Device"
+usb_device_name: ""
+# for audio_output: i2s - max98357a | hifiberry-dac | hifiberry-dacplus | allo-boss-dac-pcm512x-audio
+i2s_overlay: max98357a
+# Bluetooth speaker MAC, e.g. "AA:BB:CC:DD:EE:FF" (can also be set later in the UI)
+bluetooth_mac: ""
+startup_volume: 40
+max_volume: 85
+
+# --- reader ----------------------------------------------------------------
+# rc522 | usb | fake
+reader_type: rc522
+spi_bus: 0
+spi_device: 0
+# BCM numbers: RST on pin 22, IRQ on pin 18 (leave pin_irq empty to poll)
+pin_rst: 25
+pin_irq: null
+
+# --- web UI ----------------------------------------------------------------
+web_port: 80
+# Leave empty: set the parent PIN in the web UI on first run.
+parent_pin: ""
+
+# --- Samba -----------------------------------------------------------------
+samba_enabled: true
+samba_user: phoniebox
+# Change this before exposing the box to your network.
+samba_password: "ChangeMe123"
+
+# --- optional extras (off unless you ask) ----------------------------------
+# Static IP, hotspot, GPIO buttons: deliberately not configured here.
+# The I2S overlay is only written when audio_output is i2s.

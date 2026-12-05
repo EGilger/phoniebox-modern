@@ -1,0 +1,9 @@
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.ico binary
+*.gz binary
+
+# Shell scripts must keep LF so they run on the Pi.
+*.sh text eol=lf

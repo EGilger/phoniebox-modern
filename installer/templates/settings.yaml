@@ -1,0 +1,82 @@
+# settings.yaml template - written by installer/install.sh on first install.
+#
+# Keys you add by hand are kept: the web UI only rewrites the keys it edits.
+# Every value here is validated on load; a bad value is reported on the
+# Diagnostics page instead of crashing the service.
+
+version: 1
+
+box:
+  name: "@@BOX_NAME@@"
+  mdns_hostname: "@@MDNS_HOSTNAME@@"
+  language: "@@LANGUAGE@@"
+
+library:
+  audio_dir: "@@HOME_DIR@@/shared/audio"
+  playlists_dir: "@@HOME_DIR@@/shared/playlists"
+  mpd_music_dir: "@@HOME_DIR@@/shared/audio"
+  upload_max_mb: 4096
+  rescan_after_upload: true
+
+playback:
+  # How a card behaves unless the card says otherwise.
+  default_mode: swipe              # swipe | hold | hold_restart
+  default_resume: restart          # restart | resume
+  default_second_swipe: toggle_pause   # toggle_pause | restart | next_track | ignore
+  default_shuffle: false
+  default_repeat: false
+  startup_volume: @@STARTUP_VOLUME@@
+  max_volume: @@MAX_VOLUME@@
+  resume_save_interval: 5          # seconds between position saves
+  ignore_same_card_within: 1.5     # debounce for a reader that reports twice
+
+audio:
+  output: @@AUDIO_OUTPUT@@         # jack | usb | i2s | bluetooth
+  device_name: "@@USB_DEVICE_NAME@@"
+  bluetooth_mac: "@@BLUETOOTH_MAC@@"
+  i2s_overlay: "@@I2S_OVERLAY@@"
+  mixer: Software
+  apply_now: false
+
+reader:
+  type: @@READER_TYPE@@             # rc522 | usb | fake
+  spi_bus: @@SPI_BUS@@
+  spi_device: @@SPI_DEVICE@@
+  pin_rst: @@PIN_RST@@
+  pin_irq: @@PIN_IRQ@@
+  poll_interval: 0.05
+  debounce: 1.0
+  usb_device: ""
+  usb_regex: "^[0-9A-Fa-f]{6,}$"
+
+web:
+  host: 0.0.0.0
+  port: @@WEB_PORT@@
+  parent_pin_hash: ""
+
+kid_mode:
+  allow_mode_toggle: true
+  allow_resume_toggle: true
+  allow_second_swipe_toggle: false
+  allow_shuffle_toggle: true
+  allow_volume: true
+  volume_limit: 60
+
+samba:
+  enabled: true
+  share_name: phoniebox
+  user: "@@SAMBA_USER@@"
+  # Documented default - change it on the Settings page.
+  password: "@@SAMBA_PASSWORD@@"
+  password_is_default: true
+
+timers:
+  sleep_timer_minutes: 0
+  idle_shutdown_minutes: 0
+  idle_shutdown_when_playing: false
+
+system:
+  log_level: INFO
+  diagnostics_log_lines: 200
+  mpd_host: 127.0.0.1
+  mpd_port: 6600

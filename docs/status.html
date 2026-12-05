@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phoniebox — status</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --panel-2: #1e222b;
+    --line: #2b3038;
+    --text: #e8ecf1;
+    --muted: #97a0ad;
+    --accent: #4ade80;
+    --warn: #fbbf24;
+    --bad: #f87171;
+    --info: #60a5fa;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    padding: 24px 20px 64px;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; justify-content: space-between; }
+  h1 { font-size: 22px; margin: 0 0 2px; letter-spacing: -0.01em; }
+  h1 small { color: var(--muted); font-weight: 400; font-size: 14px; margin-left: 8px; }
+  .sub { color: var(--muted); font-size: 13px; margin: 0; }
+  .badge {
+    font-size: 12px; padding: 3px 9px; border-radius: 999px;
+    border: 1px solid var(--line); color: var(--muted); background: var(--panel);
+    white-space: nowrap;
+  }
+  .badge.ok { color: #0b1a10; background: var(--accent); border-color: transparent; font-weight: 600; }
+  .badge.partial { color: #2a1e00; background: var(--warn); border-color: transparent; font-weight: 600; }
+  h2 {
+    font-size: 12px; text-transform: uppercase; letter-spacing: 0.09em;
+    color: var(--muted); margin: 32px 0 10px; font-weight: 600;
+  }
+  .grid { display: grid; gap: 12px; }
+  .grid.cols-2 { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+  .grid.cols-3 { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px;
+  }
+  .card h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+  .card p { margin: 0; color: var(--muted); font-size: 13px; }
+  ul.plain { list-style: none; margin: 0; padding: 0; }
+  ul.plain li {
+    display: flex; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 13.5px;
+  }
+  ul.plain li:first-child { border-top: 0; }
+  ul.plain li .tick { width: 16px; flex: none; text-align: center; }
+  .tick.done { color: var(--accent); }
+  .tick.todo { color: var(--warn); }
+  .tick.no { color: var(--bad); }
+  code, .mono { font-family: var(--mono); font-size: 12.5px; }
+  code { background: var(--panel-2); padding: 1px 5px; border-radius: 5px; }
+  pre {
+    background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
+    padding: 12px 14px; overflow-x: auto; margin: 0; font-family: var(--mono); font-size: 12.5px;
+    color: #cfd6e0;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-top: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; border-top: 0; }
+  td.mono { font-family: var(--mono); font-size: 12.5px; }
+  .pill { display: inline-block; font-size: 11.5px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  .pill.g { color: var(--accent); border-color: #2c4a37; }
+  .pill.y { color: var(--warn); border-color: #4a3d1c; }
+  .pill.b { color: var(--info); border-color: #23374f; }
+  .rule {
+    display: grid; grid-template-columns: 150px 1fr; gap: 4px 14px; font-size: 13.5px;
+  }
+  .rule dt { color: var(--muted); }
+  .rule dd { margin: 0; }
+  footer { margin-top: 40px; color: var(--muted); font-size: 12.5px; border-top: 1px solid var(--line); padding-top: 14px; }
+  .note { border-left: 3px solid var(--warn); padding-left: 12px; color: #d8c9a8; font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>phoniebox-modern <small>fork of MiczFlor/RPi-Jukebox-RFID</small></h1>
+      <p class="sub">Status of the build, 4 Dec 2026 &middot; Raspberry Pi 4, Bookworm &amp; Trixie, 32- and 64-bit</p>
+    </div>
+    <span class="badge partial">backend + installer built &middot; hardware untested</span>
+  </header>
+
+  <h2>Where the build stands</h2>
+  <div class="grid cols-2">
+    <div class="card">
+      <h3>Done and tested here (no Pi needed)</h3>
+      <ul class="plain">
+        <li><span class="tick done">&#10003;</span><span>Playback rules as a pure module — resume vs restart, hold vs swipe, second swipe, shuffle/repeat, combination warnings</span></li>
+        <li><span class="tick done">&#10003;</span><span>Engine with progress saving, atomic writes, debounce, volume cap and kid-mode limit</span></li>
+        <li><span class="tick done">&#10003;</span><span>REST + WebSocket API (FastAPI) — player, library, cards, settings, kid mode, test mode, diagnostics, backup/restore</span></li>
+        <li><span class="tick done">&#10003;</span><span>RC522 driver against a simulated SPI chip (4- and 7-byte UIDs, BCC check, presence timing)</span></li>
+        <li><span class="tick done">&#10003;</span><span>Installer, uninstaller, systemd units, MPD/Samba/settings templates</span></li>
+        <li><span class="tick done">&#10003;</span><span><b>102 automated tests pass</b> (<code>pytest</code>)</span></li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Still to build</h3>
+      <ul class="plain">
+        <li><span class="tick todo">&#8226;</span><span>Mobile web app in <code>web/</code> (library, cards, player, settings, kid mode, test mode, diagnostics)</span></li>
+        <li><span class="tick todo">&#8226;</span><span>README: install steps, RC522 wiring table, troubleshooting, migration from Phoniebox v2</span></li>
+        <li><span class="tick todo">&#8226;</span><span>Hardware test checklist for the real Pi 4</span></li>
+        <li><span class="tick todo">&#8226;</span><span>API reference under <code>docs/api/</code></span></li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>Nothing here was run on a Raspberry Pi</h2>
+  <p class="note">
+    The backend, the installer logic and the RC522 protocol handling are exercised on a development
+    PC (simulated SPI, fake player). <b>No part of this has been run on real hardware</b>: SPI wiring,
+    audio outputs, Bluetooth pairing, Samba and the systemd units are written from documentation and
+    must be confirmed with the hardware checklist before anyone trusts them.
+  </p>
+
+  <h2>Repository layout</h2>
+  <pre>phoniebox-modern/
+  src/phoniebox/     backend package
+    policy.py          pure playback rules (no I/O)      &larr; the tested core
+    engine.py          state machine: cards &rarr; player
+    players.py         MPD player + FakePlayer
+    readers.py         RC522 (spidev + lgpio/gpiozero), USB HID, fake
+    library.py         folders, uploads, playlists
+    cards.py           card database (YAML, atomic writes)
+    progress.py        resume positions (JSON, throttled, power-safe)
+    settings.py        settings + validation + parent PIN hash
+    audio.py           jack / USB / I2S / Bluetooth switching
+    timers.py          sleep timer, idle shutdown
+    backup.py          backup &amp; restore (PIN stripped)
+    diagnostics.py     OS, arch mismatch, SPI, disk, services, logs
+    web.py             FastAPI app + WebSocket
+    daemon.py, cli.py  wiring and the <code>phoniebox</code> command
+  installer/         install.sh, uninstall.sh, lib/common.sh,
+                     systemd/, templates/ (settings, mpd.conf, smb.conf)
+  tests/             102 tests: rules, engine, API, config, library, readers
+  tools/simulate.js  drive a running box with fake card scans
+  web/               mobile UI (to build)
+  docs/              API, architecture, hardware checklist (to write)</pre>
+
+  <h2>The playback rules, as implemented</h2>
+  <div class="grid cols-2">
+    <div class="card">
+      <h3>Per card, all editable in the UI</h3>
+      <dl class="rule">
+        <dt>mode</dt><dd><code>swipe</code> (swipe to start), <code>hold</code> (pause on removal, continue on return), <code>hold_restart</code> (rewind on removal)</dd>
+        <dt>resume</dt><dd><code>restart</code> from the first track, or <code>resume</code> at the saved track and second</dd>
+        <dt>second_swipe</dt><dd><code>toggle_pause</code>, <code>restart</code>, <code>next_track</code>, <code>ignore</code></dd>
+        <dt>shuffle / repeat</dt><dd>per card, passed to MPD</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h3>Warnings when settings fight each other</h3>
+      <p style="margin-bottom:8px">The spec's example is implemented: "second swipe = restart" on a card that resumes would look like nothing happens.</p>
+      <table>
+        <tr><th>Combination</th><th>Code</th></tr>
+        <tr><td>resume + second swipe restart</td><td class="mono">resume_vs_second_swipe_restart</td></tr>
+        <tr><td>hold_restart + resume</td><td class="mono">hold_restart_with_resume</td></tr>
+        <tr><td>resume on a live radio stream</td><td class="mono">resume_on_live_stream</td></tr>
+      </table>
+      <p style="margin-top:8px">Warnings are returned with every card and with the global defaults, so the UI can show them inline.</p>
+    </div>
+  </div>
+
+  <h2>Modern-OS compatibility, as handled</h2>
+  <div class="grid cols-3">
+    <div class="card">
+      <h3>Python</h3>
+      <p>Virtualenv only. <code>pip</code> is only ever called as <code>venv/bin/pip</code>; the system Python is never modified. Hardware packages are optional extras — the app degrades instead of failing.</p>
+    </div>
+    <div class="card">
+      <h3>Boot config</h3>
+      <p><code>/boot/firmware/config.txt</code> when it exists, else <code>/boot/config.txt</code>. SPI and I2S lines are added idempotently; <code>dtparam=audio=on</code> is commented out only for an I2S amp.</p>
+    </div>
+    <div class="card">
+      <h3>Architecture</h3>
+      <p>The installer compares <code>uname -m</code> with <code>dpkg --print-architecture</code> and refuses a 64-bit kernel with a 32-bit userland, naming the fix.</p>
+    </div>
+    <div class="card">
+      <h3>GPIO / SPI</h3>
+      <p>Kernel 6.x libraries: <code>spidev</code> plus <code>lgpio</code>, falling back to <code>gpiozero</code>, then to a soft reset line. A udev rule lets the service user use SPI without root.</p>
+    </div>
+    <div class="card">
+      <h3>Network</h3>
+      <p>NetworkManager via <code>nmcli</code> only. No dhcpcd assumptions, no static IP, no hotspot, no GPIO buttons unless asked.</p>
+    </div>
+    <div class="card">
+      <h3>Re-running</h3>
+      <p>Idempotent: packages are installed only when missing, <code>config/</code> and the music folder are kept, services restart cleanly. Non-interactive via <code>--config file.yaml --yes</code>, logs to <code>logs/install-*.log</code>, safe inside tmux, no <code>pi</code> user needed.</p>
+    </div>
+  </div>
+
+  <h2>Try the rules without a Pi</h2>
+  <pre>python -m venv .venv &amp;&amp; .venv/bin/pip install -e ".[dev]"
+.venv/bin/pytest -q                       # 102 passed
+
+# run a box with a fake reader and player
+.venv/bin/phoniebox serve --fake --port 8080
+node tools/simulate.js A1B2C3D4 --hold --remove</pre>
+
+  <h2>Next three steps</h2>
+  <div class="grid cols-3">
+    <div class="card"><h3>1. Mobile web app</h3><p>Big touch targets: library with upload and folder picker, cards with the last-scanned UID, player, settings, kid and test mode.</p></div>
+    <div class="card"><h3>2. Docs</h3><p>README with RC522 wiring table and v2 migration note, API reference, troubleshooting from the diagnostics data.</p></div>
+    <div class="card"><h3>3. Hardware checklist</h3><p>Wiring, audio output per type, upload from a phone, and resume surviving a power cut — to run on the real Pi 4.</p></div>
+  </div>
+
+  <footer>
+    Source: <code>C:/Users/EGilg/.abacusai-bot/session-home/phoniebox-modern</code> &middot;
+    fork of MiczFlor/RPi-Jukebox-RFID (v2 / future3) &middot; MIT.
+  </footer>
+</div>
+</body>
+</html>

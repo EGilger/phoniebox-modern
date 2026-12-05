@@ -1,0 +1,20 @@
+[Unit]
+Description=Phoniebox MPD (managed by phoniebox-modern)
+Documentation=man:mpd(1) man:mpd.conf(5)
+After=network.target sound.target
+Requires=phoniebox-web.service
+
+[Service]
+Type=notify
+User=@@SERVICE_USER@@
+Group=@@SERVICE_GROUP@@
+SupplementaryGroups=audio
+ExecStartPre=/bin/mkdir -p @@HOME_DIR@@/shared/playlists @@HOME_DIR@@/logs
+ExecStart=/usr/bin/mpd --no-daemon @@HOME_DIR@@/config/mpd.conf
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=10240
+
+[Install]
+WantedBy=multi-user.target
