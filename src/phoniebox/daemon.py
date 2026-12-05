@@ -223,7 +223,7 @@ class Context:
     def stop(self) -> None:
         self._stop.set()
 
-    def run(self, host: str = "0.0.0.0", port: int = 80, loop_seconds: float = 0.05) -> None:
+    def run(self, host: str = "0.0.0.0", port: int = 8080, loop_seconds: float = 0.05) -> None:
         """Start the web server in a thread and run the polling loop here."""
         import uvicorn
 

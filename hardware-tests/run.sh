@@ -8,14 +8,14 @@
 #
 #   sudo bash hardware-tests/run.sh                 # all read-only checks
 #   bash hardware-tests/run.sh --upload             # + upload and rescan test
-#   bash hardware-tests/run.sh --base http://127.0.0.1:80
+#   bash hardware-tests/run.sh --base http://127.0.0.1:8080
 #
 # Exit code: number of failed checks.
 
 set -u
 
 PB_HOME="${PB_HOME:-/home/phoniebox/phoniebox}"
-BASE="${BASE:-http://127.0.0.1}"
+BASE="${BASE:-http://127.0.0.1:8080}"
 DO_UPLOAD=0
 PASS=0
 FAIL=0

@@ -10,7 +10,7 @@
 #   BASE=http://phoniebox.local bash hardware-tests/upload-rescan-test.sh
 
 set -u
-BASE="${BASE:-http://127.0.0.1}"
+BASE="${BASE:-http://127.0.0.1:8080}"
 
 [ -t 1 ] && { G=$'\033[32m'; R=$'\033[31m'; Y=$'\033[33m'; N=$'\033[0m'; } || { G=''; R=''; Y=''; N=''; }
 pass() { printf '%sPASS%s %s\n' "$G" "$N" "$*"; }

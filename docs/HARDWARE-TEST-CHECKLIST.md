@@ -111,7 +111,7 @@ Test the output you actually chose; the others can stay unticked.
 
 | # | Check | How | Pass? |
 |---|---|---|---|
-| 6.1 | `http://phoniebox.local` resolves | Open it on the phone | ☐ |
+| 6.1 | `http://phoniebox.local:8080` resolves | Open it on the phone | ☐ |
 | 6.2 | *(by hand)* Kid screen is usable with one hand | Big buttons, nothing cut off, no horizontal scrolling | ☐ |
 | 6.3 | *(by hand)* Dark mode | Switch the phone to dark mode — the page follows | ☐ |
 | 6.4 | The parent PIN protects the parent area | Set a PIN, open the parent area in a private window — it asks for the PIN | ☐ |

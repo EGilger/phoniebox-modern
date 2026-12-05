@@ -86,7 +86,8 @@ DEFAULTS: dict[str, Any] = {
     },
     "web": {
         "host": "0.0.0.0",
-        "port": 80,
+        # 8080: the app runs as an unprivileged user (see the systemd unit).
+        "port": 8080,
         "parent_pin_hash": "",
         "kid_mode_pin_required": False,
     },

@@ -16,7 +16,7 @@
 # The card must be an audiobook-style card: resume = "Continue where it stopped".
 
 set -u
-BASE="${BASE:-http://127.0.0.1}"
+BASE="${BASE:-http://127.0.0.1:8080}"
 STAGE="${1:-}"
 UID_="${2:-}"
 

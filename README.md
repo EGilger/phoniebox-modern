@@ -40,7 +40,7 @@ own protocol, a FastAPI service, and a phone-first web UI.
 | Reader (alt.) | USB HID readers that type a card ID |
 | Playback | MPD, on top of ALSA |
 | Audio out | 3.5 mm jack, USB sound card, I2S amp (MAX98357A), Bluetooth speaker |
-| Web UI | any modern phone browser at `http://phoniebox.local` |
+| Web UI | any modern phone browser at `http://phoniebox.local:8080` |
 
 ### Not supported
 
@@ -69,7 +69,7 @@ cards and settings.
 Full options (non-interactive `--config file.yaml`, `--offline`, tmux, uninstall)
 are in [installer/README.md](installer/README.md).
 
-After a reboot, open `http://phoniebox.local`, set a parent PIN, then go to
+After a reboot, open `http://phoniebox.local:8080`, set a parent PIN, then go to
 **Cards** and assign a folder to a card.
 
 ## RC522 wiring (Pi 4, 40-pin header)
@@ -105,7 +105,7 @@ python -m venv .venv
 Try the rules without a Pi:
 
 ```bash
-.venv/bin/phoniebox serve --fake --port 8080
+.venv/bin/phoniebox serve --fake            # http://127.0.0.1:8080
 node tools/simulate.js A1B2C3D4 --hold --remove
 ```
 

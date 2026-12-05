@@ -75,7 +75,7 @@ fi
 echo
 echo "Selected output in the app:"
 if command -v curl >/dev/null 2>&1; then
-    curl -fsS --max-time 5 http://127.0.0.1/api/audio 2>/dev/null | head -c 400
+    curl -fsS --max-time 5 http://127.0.0.1:8080/api/audio 2>/dev/null | head -c 400
     echo
 fi
 

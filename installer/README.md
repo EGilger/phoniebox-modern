@@ -43,7 +43,7 @@ so it is safe on a production box.
 6. Enables SPI via `/boot/firmware/config.txt` (fallback `/boot/config.txt`),
    and adds the I2S overlay only when you ask for an I2S amp.
 7. Sets the hostname and enables mDNS, so the box answers at
-   `http://phoniebox.local`.
+   `http://phoniebox.local:8080`.
 8. Starts the services and prints the URL plus the Samba credentials.
 
 ## Files it writes

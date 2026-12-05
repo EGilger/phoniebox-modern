@@ -28,7 +28,7 @@ def cmd_serve(args) -> int:
     context = Context(paths, fake=args.fake)
     setup_logging(paths, context.settings.get("system.log_level", "INFO"))
     context.run(host=args.host or context.settings.get("web.host", "0.0.0.0"),
-                port=args.port or int(context.settings.get("web.port", 80)))
+                port=args.port or int(context.settings.get("web.port", 8080)))
     return 0
 
 

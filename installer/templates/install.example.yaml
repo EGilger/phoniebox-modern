@@ -37,7 +37,10 @@ pin_rst: 25
 pin_irq: null
 
 # --- web UI ----------------------------------------------------------------
-web_port: 80
+# 8080: the service runs as a normal user, so it cannot bind port 80 without
+# an extra systemd capability. If you set 80, uncomment the AmbientCapabilities
+# lines in installer/systemd/phoniebox-web.service.
+web_port: 8080
 # Leave empty: set the parent PIN in the web UI on first run.
 parent_pin: ""
 

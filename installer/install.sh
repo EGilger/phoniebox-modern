@@ -83,7 +83,10 @@ SPI_BUS="0"
 SPI_DEVICE="0"
 PIN_RST="25"
 PIN_IRQ=""
-WEB_PORT="80"
+# 8080, not 80: the service runs as a normal user with NoNewPrivileges, so it
+# cannot bind a privileged port without an extra capability. Port 80 is still
+# possible - it then needs AmbientCapabilities=CAP_NET_BIND_SERVICE in the unit.
+WEB_PORT="8080"
 PARENT_PIN=""
 SAMBA_ENABLED="true"
 SAMBA_USER="phoniebox"
