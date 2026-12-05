@@ -250,12 +250,39 @@ run_checks() {
 # --------------------------------------------------------------------------
 # Installation steps
 # --------------------------------------------------------------------------
+# Packages whose *name* changed between bookworm and trixie are resolved at
+# run time by apt_gpio_packages() instead of being listed here.
 APT_PACKAGES="mpd mpc alsa-utils avahi-daemon libnss-mdns samba samba-common-bin
-    python3-venv python3-dev build-essential libffi-dev git curl rfkill
-    libgpiod2 gpiod swig liblgpio-dev liblgpio1"
+    python3-venv python3-dev build-essential libffi-dev git curl rfkill gpiod
+    python3-spidev python3-gpiozero python3-evdev"
 
 # Packages that may not exist on every release: try them, do not fail on them.
-APT_OPTIONAL="bluez bluez-tools pulseaudio-utils"
+APT_OPTIONAL="bluez bluez-tools pulseaudio-utils python3-lgpio"
+
+# libgpiod: the shared library is libgpiod2 on bookworm and libgpiod3 on trixie
+# (Debian 13). liblgpio is what the RC522 driver actually uses for the reset
+# pin, so it is preferred, but it is not in the Debian archive on trixie - the
+# app then builds lgpio from source and falls back to gpiozero.
+apt_gpio_packages() {
+    local picked="" candidate
+    for candidate in libgpiod3 libgpiod2; do
+        if apt-cache show "$candidate" >/dev/null 2>&1; then
+            picked="$candidate"
+            break
+        fi
+    done
+    if [ -z "$picked" ]; then
+        warn "neither libgpiod3 nor libgpiod2 exists in this release's archive"
+    fi
+    for candidate in liblgpio-dev liblgpio1; do
+        if apt-cache show "$candidate" >/dev/null 2>&1; then
+            picked="$picked $candidate"
+        else
+            info "$candidate is not in the archive (trixie) - the venv builds lgpio from source"
+        fi
+    done
+    printf '%s' "$picked"
+}
 
 install_packages() {
     step "Packages"
@@ -268,8 +295,11 @@ install_packages() {
     if ! apt-get update -qq; then
         warn "apt-get update failed - continuing with the existing package lists"
     fi
+    # Names that differ between bookworm and trixie are resolved here.
+    local extra
+    extra=$(apt_gpio_packages)
     # shellcheck disable=SC2086
-    if ! apt_install_missing $APT_PACKAGES; then
+    if ! apt_install_missing $APT_PACKAGES $extra; then
         fail "installing the required packages failed - see the output above"
         return 1
     fi
@@ -322,11 +352,21 @@ create_user_and_dirs() {
 create_venv() {
     step "Python virtualenv (the system Python is never modified)"
     local venv="$PB_HOME/venv"
+    # --system-site-packages: Debian ships spidev, lgpio, gpiozero and evdev as
+    # system packages. Letting the venv *see* them means nothing has to be
+    # compiled on the Pi, and it is the one documented exception to
+    # "virtualenv only" - the system Python is never written to.
     if [ ! -x "$venv/bin/python" ]; then
-        info "creating $venv"
-        python3 -m venv "$venv" || { fail "python3 -m venv failed (is python3-venv installed?)"; return 1; }
+        info "creating $venv (with access to the system Python packages)"
+        python3 -m venv --system-site-packages "$venv" \
+            || { fail "python3 -m venv failed (is python3-venv installed?)"; return 1; }
     else
         info "reusing the existing venv"
+        if ! "$venv/bin/python" -c 'import sys; sys.exit(0 if sys.base_prefix in sys.path or any("dist-packages" in p for p in sys.path) else 1)' 2>/dev/null; then
+            warn "the existing venv was built without --system-site-packages;"
+            info "  hardware modules from apt (spidev, lgpio) will not be visible to it"
+            info "  remove $venv and re-run the installer to rebuild it"
+        fi
     fi
     "$venv/bin/python" -m pip install --quiet --upgrade pip setuptools wheel \
         || warn "could not upgrade pip - continuing"
