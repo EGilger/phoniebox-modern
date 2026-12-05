@@ -31,6 +31,11 @@ from .settings import SettingsStore
 
 logger = logging.getLogger(__name__)
 
+#: Not a card: the UID the web UI's play button uses, so a preview never
+#: overwrites a child's saved position. It is not a valid 4-8 hex UID, so it
+#: can never collide with a real card.
+PREVIEW_UID = "ui-preview"
+
 
 @dataclass
 class EngineEvent:
@@ -65,6 +70,7 @@ class PlaybackEngine:
         self._lock = threading.RLock()
 
         self.active_uid: Optional[str] = None
+        self.preview_label: str = ""
         self.session_tracks: list[str] = []
         self.last_card_event: float = -1e9
         self.last_scanned_uid: Optional[str] = None
@@ -173,6 +179,7 @@ class PlaybackEngine:
                 self._emit("error", f"Card {uid}: nothing to play for {record.target!r}", uid=uid)
                 return {"action": "error", "reason": "empty source"}
             self.active_uid = uid
+            self.preview_label = ""
             self.session_tracks = tracks
             self._last_saved_position = (-1, -1.0)
             self.player.load(
@@ -240,6 +247,40 @@ class PlaybackEngine:
         raise TypeError(f"unhandled action {action!r}")
 
     # -- housekeeping ------------------------------------------------------
+    def play_source(self, kind: str, target: str, *, label: str = "",
+                    tracks: Optional[list[str]] = None) -> dict:
+        """Play a folder, playlist or file straight from the web UI.
+
+        This is the parent's "does the speaker work?" button: it does not touch
+        any card's saved position, so a child's card still resumes where it was.
+        """
+        if tracks is None:
+            if kind == "file":
+                tracks = [target]
+            else:
+                record = CardRecord(uid=PREVIEW_UID, kind=kind, target=target,
+                                    title=label or target)
+                tracks = self.resolve_tracks(record)
+        tracks = list(tracks or [])
+        if not tracks:
+            raise PlayerError(f"nothing to play for {target!r}")
+        with self._lock:
+            self.active_uid = PREVIEW_UID
+            self.preview_label = label or target
+            self.session_tracks = tracks
+            self._last_saved_position = (-1, -1.0)
+            self.player.load(tracks, start_index=0, position=0.0)
+            self._apply_volume_cap()
+            self.player.play()
+            self.progress.set(PREVIEW_UID, 0, 0.0)
+        status = self.player.get_status()
+        # MPD only knows a title from the file's tags; fall back to the file name.
+        title = status.title or tracks[0].rsplit("/", 1)[-1]
+        self._emit("play", f"preview: {label or target}", uid=PREVIEW_UID, target=target,
+                   track_index=0, position=0.0, source="ui", title=title)
+        return {"action": "play", "kind": kind, "target": target, "tracks": len(tracks),
+                "title": title, "tracks_list": tracks[:200]}
+
     def tick(self) -> PlayerStatus:
         """Called once a second by the daemon: save position, cap volume, follow end of source."""
         with self._lock:
@@ -271,12 +312,17 @@ class PlaybackEngine:
     def status(self) -> dict:
         with self._lock:
             status = self.player.get_status()
-            record = self.cards.get(self.active_uid) if self.active_uid else None
+            record = None
+            if self.active_uid and self.active_uid != PREVIEW_UID:
+                record = self.cards.get(self.active_uid)
             return {
                 "player": status.to_dict(),
                 "active_uid": self.active_uid,
-                "active_title": record.title if record else "",
-                "active_target": record.target if record else "",
+                # A preview from the web UI has no card behind it: name the source
+                # instead, so the UI can say what is playing.
+                "active_title": record.title if record else self.preview_label,
+                "active_target": record.target if record else self.preview_label,
+                "source": "ui" if self.active_uid == PREVIEW_UID else "card",
                 "last_scanned_uid": self.last_scanned_uid,
                 "last_action": self.last_action,
                 "max_volume": min(

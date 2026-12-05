@@ -33,6 +33,7 @@ from . import __version__, backup, diagnostics, policy
 from .audio import AudioManager
 from .cards import CardError, CardRecord, normalise_uid
 from .library import Library, LibraryError
+from .players import PlayerError
 from .settings import SettingsError, password_hash, password_matches
 
 logger = logging.getLogger(__name__)
@@ -224,6 +225,56 @@ def create_app(context) -> FastAPI:
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"volume": volume}
+
+    @app.get("/api/player/audio")
+    def player_audio():
+        """What the UI needs to play something without a card: every folder, every
+        playlist and the audio files directly in the library root."""
+        library = current_library()
+        folders = _lib_call(library.tree)
+        root = _lib_call(library.list_dir, "")
+        playlists = _lib_call(library.playlists)
+        return {
+            "folders": folders,
+            "files": root.get("files", []),
+            "playlists": playlists,
+        }
+
+    @app.post("/api/player/play-source")
+    def player_play_source(payload: dict):
+        """Play a folder, playlist or file from the library - the output test."""
+        kind = str(payload.get("kind") or "folder").strip().lower()
+        target = str(payload.get("target") or "").strip()
+        label = str(payload.get("label") or "")
+        if kind not in ("folder", "playlist", "file", "tracks"):
+            raise HTTPException(status_code=400, detail="kind must be folder, playlist or file")
+        if kind == "tracks":
+            tracks = payload.get("tracks") or []
+            if not isinstance(tracks, list) or not all(isinstance(item, str) for item in tracks):
+                raise HTTPException(status_code=400, detail="tracks must be a list of paths")
+            library = current_library()
+            checked: list[str] = []
+            for item in tracks:
+                found = _lib_call(library.tracks, item, recursive=False)
+                if not found:
+                    raise HTTPException(status_code=400, detail=f"{item} is not an audio file in the library")
+                checked.extend(found)
+            tracks = checked
+        else:
+            if not target:
+                raise HTTPException(status_code=400, detail="a target is needed")
+            tracks = None
+        try:
+            result = engine.play_source(kind if kind != "tracks" else "file",
+                                        target or f"{len(tracks)} tracks", label=label,
+                                        tracks=tracks)
+        except (PlayerError, LibraryError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        context.timers.activity()
+        _broadcast(hub, {"type": "play", "message": "play from the web UI",
+                         "data": {"source": "ui"}, "status": engine.status(),
+                         "uid": engine.last_scanned_uid})
+        return result
 
     # ---------------------------------------------------------------- library
     def current_library() -> Library:

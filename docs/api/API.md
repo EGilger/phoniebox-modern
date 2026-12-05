@@ -45,9 +45,11 @@ Playback control; the child screen uses these
 | Method | Path | Summary |
 |---|---|---|
 | `GET` | `/api/player` | Player Status |
+| `GET` | `/api/player/audio` | Player Audio |
 | `POST` | `/api/player/next` | Player Next |
 | `POST` | `/api/player/pause` | Player Pause |
 | `POST` | `/api/player/play` | Player Play |
+| `POST` | `/api/player/play-source` | Player Play Source |
 | `POST` | `/api/player/previous` | Player Previous |
 | `POST` | `/api/player/seek` | Player Seek |
 | `POST` | `/api/player/toggle` | Player Toggle |
@@ -57,6 +59,13 @@ Playback control; the child screen uses these
 #### `GET /api/player`
 
 Player Status
+
+Responses: 200.
+
+#### `GET /api/player/audio`
+
+What the UI needs to play something without a card: every folder, every
+playlist and the audio files directly in the library root.
 
 Responses: 200.
 
@@ -77,6 +86,14 @@ Responses: 200.
 Player Play
 
 Responses: 200.
+
+#### `POST /api/player/play-source`
+
+Play a folder, playlist or file from the library - the output test.
+
+Request body: JSON (see `/openapi.json` for the schema).
+
+Responses: 200, 422.
 
 #### `POST /api/player/previous`
 

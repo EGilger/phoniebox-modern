@@ -198,6 +198,14 @@ button { font: inherit; color: inherit; }
   cursor: pointer;
 }
 .icon-button.danger { color: var(--danger); }
+/* the play buttons in the library stand out: they are the common action */
+.icon-button.play {
+  color: #fff;
+  background: var(--accent);
+  border-color: transparent;
+}
+.icon-button.play:hover { filter: brightness(1.08); }
+.icon-button.play:active { transform: scale(0.96); }
 
 /* ------------------------------------------------------------------ inputs */
 

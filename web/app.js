@@ -164,6 +164,7 @@ const state = {
   timers: null,
   lastUid: null,
   recentUids: [],
+  lastPlayed: null,
   scanTick: 0,
   tree: [],
   playlists: [],
@@ -616,6 +617,10 @@ function buildLibrary(listing) {
   const wrapper = el('div', { class: 'stack' });
   wrapper.append(crumbs(listing.path === '.' ? '' : listing.path));
 
+  const panel = el('div', { id: 'play-panel-slot' });
+  wrapper.append(panel);
+  buildPlayPanel().then((node) => panel.replaceWith(node)).catch(() => panel.remove());
+
   const actions = el('div', { class: 'row wrap gap' },
     el('button', { class: 'button', text: 'New folder', onclick: newFolder }),
     el('button', { class: 'button', text: 'Upload music', onclick: () => $('#upload-input')?.click() }),
@@ -660,6 +665,7 @@ function buildLibrary(listing) {
         el('span', { class: 'icon', text: '📁' }),
         el('span', { class: 'name', text: folder.name })),
       el('div', { class: 'row gap small' },
+        el('button', { class: 'icon-button play', title: 'Play this folder', 'aria-label': `Play ${folder.name}`, text: '▶', onclick: () => playSource('folder', folder.path, folder.name) }),
         el('button', { class: 'icon-button', title: 'Rename', 'aria-label': `Rename ${folder.name}`, text: '✎', onclick: () => renameEntry(folder) }),
         el('button', { class: 'icon-button', title: 'Move', 'aria-label': `Move ${folder.name}`, text: '➜', onclick: () => moveEntry(folder) }),
         el('button', { class: 'icon-button danger', title: 'Delete', 'aria-label': `Delete ${folder.name}`, text: '🗑', onclick: () => deleteEntry(folder) }))));
@@ -671,6 +677,7 @@ function buildLibrary(listing) {
         el('span', { class: 'name', text: file.name }),
         el('span', { class: 'muted small', text: formatBytes(file.size) })),
       el('div', { class: 'row gap small' },
+        el('button', { class: 'icon-button play', title: 'Play this track', 'aria-label': `Play ${file.name}`, text: '▶', onclick: () => playSource('file', file.path, file.name) }),
         el('button', { class: 'icon-button', title: 'Rename', 'aria-label': `Rename ${file.name}`, text: '✎', onclick: () => renameEntry(file) }),
         el('button', { class: 'icon-button', title: 'Move', 'aria-label': `Move ${file.name}`, text: '➜', onclick: () => moveEntry(file) }),
         el('button', { class: 'icon-button danger', title: 'Delete', 'aria-label': `Delete ${file.name}`, text: '🗑', onclick: () => deleteEntry(file) }))));
@@ -687,9 +694,86 @@ function buildLibrary(listing) {
         el('div', { class: 'entry file' },
           el('span', { class: 'icon', text: '📃' }),
           el('span', { class: 'name', text: item.name }),
-          el('span', { class: 'muted small', text: `${item.tracks} tracks` })))))));
+          el('span', { class: 'muted small', text: `${item.tracks} tracks` })),
+        el('div', { class: 'row gap small' },
+          el('button', { class: 'icon-button play', title: 'Play this playlist', 'aria-label': `Play ${item.name}`, text: '▶', onclick: () => playSource('playlist', item.path || item.name, item.name) })))))));
   }
   return wrapper;
+}
+
+/**
+ * Play a folder, playlist or file on the box's own speaker.
+ * This is how a parent checks the audio output without a card: no card is
+ * touched, so a child's saved position stays where it was.
+ */
+async function playSource(kind, target, label) {
+  if (!target) {
+    toast('Pick something to play first', 'error');
+    return;
+  }
+  const name = label || target;
+  try {
+    const answer = await api.post('/api/player/play-source', { kind, target, label: name });
+    const count = answer.tracks === 1 ? '1 track' : `${answer.tracks} tracks`;
+    toast(`Playing ${name} (${count})`, 'info');
+    state.lastPlayed = { kind, target, label: name, at: Date.now() };
+    render();
+  } catch (error) {
+    toast(`Could not play ${name}: ${describeError(error)}`, 'error', 8000);
+  }
+}
+
+/** The "does the speaker work?" panel: pick anything and press Play. */
+async function buildPlayPanel() {
+  let data;
+  try {
+    data = await api.get('/api/player/audio');
+  } catch (error) {
+    return el('div', { class: 'card' },
+      el('h2', { text: 'Play something' }),
+      el('p', { class: 'muted small', text: `The list of folders could not be loaded: ${describeError(error)}` }));
+  }
+  const folders = data.folders || [];
+  const files = data.files || [];
+  const playlists = data.playlists || [];
+
+  if (!folders.length && !files.length && !playlists.length) {
+    return el('div', { class: 'card' },
+      el('h2', { text: 'Play something' }),
+      el('p', { class: 'muted small', text: 'There is no music yet. Upload some below, then come back to test the speaker.' }));
+  }
+
+  const select = el('select', { class: 'input', id: 'play-source' });
+  if (playlists.length) {
+    select.append(el('optgroup', { label: 'Playlists' }, playlists.map((item) =>
+      el('option', { value: `playlist|${item.path || item.name}`, text: `📃 ${item.name} (${item.tracks} tracks)` }))));
+  }
+  if (folders.length) {
+    select.append(el('optgroup', { label: 'Folders' }, folders.map((folder) =>
+      el('option', { value: `folder|${folder.path}`, text: `📁 ${folder.path}` }))));
+  }
+  if (files.length) {
+    select.append(el('optgroup', { label: 'Single tracks (top level)' }, files.map((file) =>
+      el('option', { value: `file|${file.path}`, text: `🎵 ${file.name}` }))));
+  }
+
+  const go = () => {
+    const [kind, ...rest] = String(select.value || '').split('|');
+    const target = rest.join('|');
+    const label = kind === 'playlist'
+      ? (playlists.find((item) => (item.path || item.name) === target) || {}).name
+      : target.split('/').pop();
+    playSource(kind, target, label);
+  };
+
+  const last = state.lastPlayed;
+  return el('div', { class: 'card stack', id: 'play-panel' },
+    el('h2', { text: 'Play something' }),
+    el('p', { class: 'muted small', text: 'Pick music and press Play to check the speaker. Cards are not changed by this.' }),
+    el('div', { class: 'row wrap gap' },
+      el('label', { class: 'field grow' }, el('span', { text: 'Music' }), select),
+      el('button', { class: 'button primary', text: '▶ Play', onclick: go })),
+    last ? el('p', { class: 'muted small', text: `Last played from here: ${last.label}` }) : null);
 }
 
 async function uploadFiles(files) {
@@ -1809,3 +1893,5 @@ async function boot() {
 }
 
 document.addEventListener('DOMContentLoaded', boot);
+
+
