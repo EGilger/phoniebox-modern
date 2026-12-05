@@ -51,6 +51,8 @@ fi
 
 RESULT=$("$PY" - "$BUS" "$DEVICE" <<'PY' 2>&1
 import sys
+import time
+
 import spidev
 
 bus, device = int(sys.argv[1]), int(sys.argv[2])
@@ -63,8 +65,26 @@ except Exception as exc:  # noqa: BLE001
 spi.max_speed_hz = 1_000_000
 spi.mode = 0
 try:
-    # VersionReg (0x37): a read frame is (reg << 1) | 0x80.
-    values = [spi.xfer2([(0x37 << 1) | 0x80, 0x00])[1] for _ in range(5)]
+    # The reset pulse confirmed on the Pi 4: RST (BCM 25, physical pin 22) low
+    # for 100 ms, then high for 100 ms. Done first, exactly as the app does it.
+    gpio_note = "skipped (no GPIO library)"
+    try:
+        import lgpio
+
+        handle = lgpio.gpiochip_open(0)
+        lgpio.gpio_claim_output(handle, 25, 1)
+        lgpio.gpio_write(handle, 25, 0)
+        time.sleep(0.1)
+        lgpio.gpio_write(handle, 25, 1)
+        time.sleep(0.1)
+        lgpio.gpio_free(handle, 25)
+        lgpio.gpiochip_close(handle)
+        gpio_note = "RST (BCM 25) pulsed low 100 ms, high 100 ms"
+    except Exception as exc:  # noqa: BLE001
+        gpio_note = f"not pulsed: {exc} - the chip may still answer after a soft reset"
+    print(f"RESET:{gpio_note}")
+    # VersionReg (0x37): a read frame is (reg << 1) | 0x80 = 0xEE, then 0x00.
+    values = [spi.xfer2([0xEE, 0x00])[1] for _ in range(5)]
 finally:
     spi.close()
 print("VALUES:" + ",".join(f"0x{v:02X}" for v in values))
@@ -78,7 +98,8 @@ case "$RESULT" in
         exit 1
         ;;
     VALUES:*)
-        values="${RESULT#VALUES:}"
+        printf '%s\n' "$RESULT" | sed -n 's/^RESET:/     reset: /p'
+        values=$(printf '%s\n' "$RESULT" | sed -n 's/^VALUES://p')
         echo "     five reads: $values"
         first="${values%%,*}"
         if [ "$first" = "0x91" ] || [ "$first" = "0x92" ]; then
@@ -96,8 +117,10 @@ case "$RESULT" in
         case "$first" in
             0x00|0xFF)
                 hint "the chip does not answer: check 3.3V on pin 1 (never 5V), GND on pin 6"
-                hint "check SDA->pin 24, SCK->pin 23, MOSI->pin 19, MISO->pin 21, RST->pin 22"
+                hint "check SDA->pin 24, SCK->pin 23, MOSI->pin 19, MISO->pin 21, RST->pin 22 (BCM 25)"
+                hint "next check: sudo bash hardware-tests/spi-check.sh, then re-run this script"
                 hint "press the module gently onto the header - a loose 3.3V pin is the usual cause"
+                hint "next check: a multimeter between pin 1 (3.3V) and pin 6 (GND) on the module"
                 ;;
             *)
                 hint "an MFRC522 clone still answers 0x91 or 0x92; another value suggests a different chip"

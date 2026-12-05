@@ -163,6 +163,8 @@ const state = {
   audio: null,
   timers: null,
   lastUid: null,
+  recentUids: [],
+  scanTick: 0,
   tree: [],
   playlists: [],
   cards: [],
@@ -248,6 +250,8 @@ async function refreshCore() {
     state.player = player;
     state.kid = kid;
     state.lastUid = player.last_scanned_uid || null;
+  state.recentUids = loadRecentUids();
+  if (state.lastUid) noteScan(state.lastUid);
     state.adminUnlocked = !!info.is_admin;
     if (!state.online) {
       state.online = true;
@@ -274,6 +278,30 @@ function updateLive() {
   if (chip) {
     chip.textContent = state.connected ? 'live' : 'polling';
     chip.className = `chip ${state.connected ? 'ok' : 'warn'}`;
+  }
+}
+
+/** Remember the cards seen since the page opened (newest first). */
+function noteScan(uid) {
+  if (!uid) return;
+  const clean = String(uid).trim().toUpperCase();
+  if (!clean) return;
+  state.lastUid = clean;
+  state.recentUids = [clean, ...state.recentUids.filter((item) => item !== clean)].slice(0, 5);
+  state.scanTick += 1;
+  try {
+    localStorage.setItem('pb.recentUids', JSON.stringify(state.recentUids));
+  } catch {
+    /* private mode: the list just does not survive a reload */
+  }
+}
+
+function loadRecentUids() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('pb.recentUids') || '[]');
+    return Array.isArray(raw) ? raw.filter((item) => typeof item === 'string') : [];
+  } catch {
+    return [];
   }
 }
 
@@ -309,10 +337,10 @@ function connectWebSocket() {
     }
     if (payload.type === 'status' && payload.data) {
       state.player = payload.data;
-      if (payload.data.last_scanned_uid) state.lastUid = payload.data.last_scanned_uid;
+      if (payload.data.last_scanned_uid) noteScan(payload.data.last_scanned_uid);
       updateLive();
-    } else if (payload.type === 'card') {
-      state.lastUid = payload.uid;
+    } else if (payload.type === 'card' || payload.type === 'unknown_card') {
+      noteScan(payload.uid || (payload.data && payload.data.uid));
       if (state.view === 'cards') render();
       updateLive();
     } else if (payload.type === 'cards_changed') {
@@ -751,6 +779,37 @@ function askText(title, value, hint) {
   });
 }
 
+/**
+ * A modal built the same way as the other dialogs here: a <dialog> holding a
+ * <form method="dialog">, so Escape closes it and buttons carry a value.
+ * actions: [{ label, class, onclick }] - onclick runs, then the dialog closes
+ * unless it calls event.preventDefault().
+ */
+function openDialog({ title, body, actions }) {
+  const buttons = (actions || []).map((action) => {
+    const node = el('button', { class: action.class || 'button', type: 'button', text: action.label });
+    node.addEventListener('click', (event) => {
+      if (action.onclick) action.onclick(event);
+      if (!event.defaultPrevented) node.closest('dialog')?.close();
+    });
+    return node;
+  });
+  const dialog = el('dialog', { class: 'dialog wide' },
+    el('form', { method: 'dialog', class: 'stack' },
+      el('h2', { text: title }),
+      body,
+      el('div', { class: 'row gap end' }, buttons)));
+  document.body.append(dialog);
+  dialog.addEventListener('close', () => dialog.remove());
+  dialog.showModal();
+  return dialog;
+}
+
+function closeDialog() {
+  const open = document.querySelector('dialog[open]');
+  if (open) open.close();
+}
+
 function askChoice(title, options, hint) {
   return new Promise((resolve) => {
     const select = el('select', { class: 'text-input', 'aria-label': title },
@@ -866,20 +925,203 @@ async function renderCards(main) {
 function buildLastCard() {
   const uid = state.lastUid;
   const known = uid ? state.cards.find((card) => card.uid === uid) : null;
+  const unassigned = state.recentUids.filter((item) => !state.cards.some((card) => card.uid === item));
+
   const body = el('div', { class: 'stack' },
     el('div', { class: 'big-uid mono', text: uid || 'No card scanned yet' }),
     el('p', { class: 'muted', text: uid
       ? (known ? `Assigned to: ${known.title || known.target}` : 'This card has no content yet.')
-      : 'Swipe a card on the reader, or use Test mode to type a card ID.' }));
+      : 'Swipe a card on the reader and it appears here, ready to add.' }));
+
+  // The main way to add a card: swipe, then press this.
+  body.append(el('div', { class: 'row wrap gap' },
+    el('button', {
+      class: 'button primary',
+      text: uid && !known ? 'Add this card' : 'Add a card',
+      onclick: () => addCardDialog(uid && !known ? uid : ''),
+    }),
+    el('button', {
+      class: 'button',
+      text: 'Waiting for a card…',
+      onclick: (event) => watchForCard(event.currentTarget),
+    })));
+
   if (uid) {
     body.append(el('div', { class: 'row wrap gap' },
-      el('button', { class: 'button primary', text: known ? 'Change content' : 'Assign to a folder', onclick: () => assignCard(uid) }),
+      el('button', { class: 'button', text: known ? 'Change content' : 'Assign to a folder', onclick: () => assignCard(uid) }),
       known ? el('button', { class: 'button', text: 'Edit card', onclick: () => editCard(known) }) : null,
       known ? el('button', { class: 'button danger ghost', text: 'Delete card', onclick: () => removeCard(uid) }) : null,
       el('button', { class: 'button ghost', text: 'Refresh', onclick: () => render() })));
   }
+
+  if (unassigned.length) {
+    const list = el('ul', { class: 'listing' });
+    for (const item of unassigned) {
+      list.append(el('li', { class: 'card-row' },
+        el('div', { class: 'card-main' },
+          el('div', { class: 'mono', text: item }),
+          el('div', { class: 'muted small', text: 'Seen on the reader, not added yet' })),
+        el('button', { class: 'button small primary', text: 'Add', onclick: () => addCardDialog(item) })));
+    }
+    body.append(el('h3', { class: 'spaced', text: 'Cards seen but not added' }), list);
+  }
+
   return el('div', { class: 'card highlight' },
-    el('h2', { text: 'Last scanned card' }), body);
+    el('h2', { text: 'Add a card' }),
+    el('p', { class: 'muted', text: 'Swipe a card, then give it music.' }),
+    body);
+}
+
+/**
+ * Turn the "Waiting for a card…" button into a live prompt: the moment the
+ * reader reports a UID that is not in the library yet, offer to add it.
+ */
+function watchForCard(buttonEl) {
+  const started = state.scanTick;
+  const original = buttonEl.textContent;
+  buttonEl.textContent = 'Waiting for a card… (tap to cancel)';
+  buttonEl.classList.add('primary');
+  const stop = () => {
+    clearInterval(timer);
+    buttonEl.textContent = original;
+    buttonEl.classList.remove('primary');
+    buttonEl.onclick = () => watchForCard(buttonEl);
+  };
+  const timer = setInterval(() => {
+    if (state.scanTick === started) return;
+    const uid = state.lastUid;
+    const known = uid && state.cards.some((card) => card.uid === uid);
+    stop();
+    if (!uid) return;
+    if (known) {
+      toast(`Card ${uid} is already added.`, 'info');
+      return;
+    }
+    addCardDialog(uid);
+  }, 400);
+  buttonEl.onclick = stop;
+  setTimeout(stop, 60000);
+}
+
+/**
+ * Create a card: the UID (typed, or filled in from a swipe), what it plays,
+ * and a name. Uses only the existing PUT /api/cards/{uid}.
+ */
+async function addCardDialog(presetUid = '') {
+  let folders = [];
+  let playlists = [];
+  try {
+    folders = await folderOptions();
+    playlists = (await api.get('/api/library/playlists')).playlists || [];
+  } catch (error) {
+    toast(describeError(error), 'error');
+    return;
+  }
+
+  const uidInput = el('input', {
+    class: 'text-input mono', id: 'add-uid', value: presetUid || state.lastUid || '',
+    placeholder: 'A1B2C3D4', autocomplete: 'off', 'aria-label': 'Card ID',
+  });
+  const uidHint = el('p', { class: 'muted small', text: 'Swipe the card on the reader and the ID fills in by itself, or type it.' });
+
+  const kindSelect = el('select', { class: 'text-input', id: 'add-kind', 'aria-label': 'What the card plays' },
+    [['folder', 'Music folder'], ['playlist', 'Playlist'], ['radio', 'Web radio'], ['podcast', 'Podcast']]
+      .map(([value, label]) => el('option', { value, text: label })));
+
+  const folderSelect = el('select', { class: 'text-input', id: 'add-folder', 'aria-label': 'Folder' },
+    folders.map((folder) => el('option', {
+      value: folder.value,
+      text: folder.value === '' ? '/ (the whole music library)' : `${'—'.repeat(Math.max(0, folder.depth - 1))} ${folder.label}`,
+    })));
+  const playlistSelect = el('select', { class: 'text-input', id: 'add-playlist', 'aria-label': 'Playlist' },
+    playlists.map((item) => el('option', { value: item.path || item.name, text: item.name || item.path })));
+  const urlInput = el('input', { class: 'text-input', id: 'add-url', placeholder: 'https://stream.example.com/live.mp3', 'aria-label': 'Stream or feed URL' });
+  const targetWrap = el('div', { class: 'stack' }, labeled('Folder', folderSelect));
+
+  const titleInput = el('input', { class: 'text-input', id: 'add-title', placeholder: 'Peppa', 'aria-label': 'Name shown on the screen' });
+  const resumeSelect = el('select', { class: 'text-input', id: 'add-resume', 'aria-label': 'Where to start' },
+    [['restart', 'Start from the beginning (music)'], ['resume', 'Continue where it stopped (audiobooks, podcasts)']]
+      .map(([value, label]) => el('option', { value, text: label })));
+  const modeSelect = el('select', { class: 'text-input', id: 'add-mode', 'aria-label': 'Card behaviour' },
+    [['swipe', 'Swipe to start (keeps playing)'], ['hold', 'Play only while the card is on the box'], ['hold_restart', 'Hold, and restart the track when put back']]
+      .map(([value, label]) => el('option', { value, text: label })));
+
+  const renderTarget = () => {
+    const kind = kindSelect.value;
+    targetWrap.replaceChildren();
+    if (kind === 'folder') {
+      targetWrap.append(folders.length ? labeled('Folder', folderSelect)
+        : el('p', { class: 'warn-card small', text: 'The library has no folders yet. Create one on the Library page first.' }));
+    } else if (kind === 'playlist') {
+      targetWrap.append(playlists.length ? labeled('Playlist', playlistSelect)
+        : el('p', { class: 'warn-card small', text: 'There are no playlists yet. Create one on the Library page.' }));
+    } else {
+      targetWrap.append(labeled(kind === 'radio' ? 'Stream URL' : 'Podcast feed URL', urlInput));
+    }
+    if (kind === 'podcast') resumeSelect.value = 'resume';
+  };
+  kindSelect.addEventListener('change', renderTarget);
+  renderTarget();
+
+  // A swipe while this dialog is open fills the ID in.
+  const watch = setInterval(() => {
+    if (state.scanTick && !uidInput.value.trim()) {
+      uidInput.value = state.lastUid || '';
+      uidHint.textContent = `Filled in from the reader: ${uidInput.value}`;
+    }
+  }, 500);
+
+  const save = async () => {
+    const uid = uidInput.value.trim().toUpperCase();
+    const kind = kindSelect.value;
+    let target = '';
+    if (kind === 'folder') target = folderSelect.value || '';
+    else if (kind === 'playlist') target = playlistSelect.value || '';
+    else target = urlInput.value.trim();
+    if (!uid) {
+      uidHint.textContent = 'A card ID is needed. Swipe the card, or type the ID from Test mode.';
+      uidInput.focus();
+      return;
+    }
+    if (!target) {
+      targetWrap.append(el('p', { class: 'error small', text: kind === 'folder'
+        ? 'Pick a folder (or create one on the Library page).'
+        : kind === 'playlist' ? 'Pick a playlist.' : 'Paste the stream or feed address.' }));
+      return;
+    }
+    try {
+      await api.put(`/api/cards/${uid}`, {
+        kind,
+        target,
+        title: titleInput.value.trim() || target.split('/').filter(Boolean).pop() || uid,
+        mode: modeSelect.value,
+        resume: resumeSelect.value,
+        second_swipe: 'toggle_pause',
+      });
+      clearInterval(watch);
+      closeDialog();
+      toast(`Card ${uid} added`, 'info');
+      render();
+    } catch (error) {
+      // Keep the dialog open so the user can fix the input.
+      targetWrap.append(el('p', { class: 'error small', text: describeError(error) }));
+    }
+  };
+
+  openDialog({
+    title: 'Add a card',
+    body: el('div', { class: 'stack' },
+      labeled('Card ID', uidInput), uidHint,
+      labeled('What it plays', kindSelect), targetWrap,
+      labeled('Name on the screen', titleInput),
+      labeled('Where to start', resumeSelect),
+      labeled('When the card comes off the box', modeSelect)),
+    actions: [
+      { label: 'Cancel', class: 'button ghost', onclick: () => { clearInterval(watch); closeDialog(); } },
+      { label: 'Add card', class: 'button primary', onclick: save },
+    ],
+  });
+  uidInput.focus();
 }
 
 function buildCardList() {
@@ -896,13 +1138,14 @@ function buildCardList() {
         card.progress && (card.progress.position || card.progress.track_index)
           ? el('div', { class: 'muted small', text: `Saved: track ${(card.progress.track_index || 0) + 1}, ${formatTime(card.progress.position)}` })
           : null,
+        card.target_problem ? el('div', { class: 'warn-card small', text: `⚠ ${card.target_problem} — edit the card to fix it.` }) : null,
         warnings.length ? el('div', { class: 'warn-card small' }, warnings.map((warning) => el('div', { text: warning.message }))) : null),
       el('div', { class: 'row gap small' },
         el('button', { class: 'button small', text: 'Edit', onclick: () => editCard(card) }),
         el('button', { class: 'icon-button danger', title: 'Delete', 'aria-label': `Delete card ${card.uid}`, text: '🗑', onclick: () => removeCard(card.uid) }))));
   }
   if (!list.children.length) {
-    list.append(el('li', { class: 'empty', text: 'No cards yet. Swipe a card and assign a folder to it.' }));
+    list.append(el('li', { class: 'empty', text: 'No cards yet. Use “Add a card” above: swipe the card on the reader, or type its ID.' }));
   }
   return el('div', { class: 'card' }, el('h2', { text: `Cards (${state.cards.length})` }), list);
 }

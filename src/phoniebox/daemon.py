@@ -141,8 +141,12 @@ class Context:
     def _on_engine_event(self, event: EngineEvent) -> None:
         if self.hub is None:
             return
+        # The UI needs the card's UID to offer "add this card". It is taken from
+        # the event first, because a card can be saved while no hub is running.
+        uid = (event.data or {}).get("uid") or self.engine.last_scanned_uid
         payload = {"type": event.kind, "message": event.message, "data": event.data,
-                   "status": self.engine.status()}
+                   "status": self.engine.status(),
+                   "uid": uid}
         self._schedule_broadcast(payload)
 
     def _on_sleep_timer(self) -> None:

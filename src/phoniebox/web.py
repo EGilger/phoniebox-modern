@@ -312,6 +312,22 @@ def create_app(context) -> FastAPI:
         return context.rescan_status()
 
     # ------------------------------------------------------------------ cards
+    def _missing_target(record) -> str:
+        """A plain-language message when a card points at something absent."""
+        library = context.library
+        try:
+            if record.kind == "folder":
+                if not record.target:
+                    return "this card has no folder yet"
+                library.tracks(record.target, recursive=False)
+            elif record.kind == "playlist":
+                library.playlist_tracks(record.target)
+        except LibraryError as exc:
+            return str(exc)
+        except Exception:  # noqa: BLE001 - never break saving over a lookup
+            logger.debug("could not check card target", exc_info=True)
+        return ""
+
     def _card_payload(record) -> dict:
         """A card as the UI needs it: settings, combined-setting warnings, position."""
         item = record.to_dict()
@@ -322,6 +338,9 @@ def create_app(context) -> FastAPI:
         ]
         progress = context.progress.get(record.uid)
         item["progress"] = {"track_index": progress.track_index, "position": progress.position}
+        missing = _missing_target(record)
+        if missing:
+            item["target_problem"] = missing
         return item
 
     @app.get("/api/cards")
@@ -347,7 +366,13 @@ def create_app(context) -> FastAPI:
             record = cards.upsert(uid, payload, partial=partial)
         except CardError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # A folder that does not exist is a typo the user should hear about now,
+        # not a card that silently plays nothing when a child swipes it. The card
+        # is still saved, so it can be fixed in the UI.
+        target_problem = _missing_target(record)
         _broadcast(hub, {"type": "cards_changed", "uid": record.uid})
+        if target_problem:
+            logger.warning("card %s: %s", record.uid, target_problem)
         return _card_payload(record)
 
     @app.delete("/api/cards/{uid}")
