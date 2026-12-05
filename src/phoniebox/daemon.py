@@ -120,12 +120,30 @@ class Context:
         raise LibraryError(f"unknown card kind {record.kind!r}")
 
     # -- events ------------------------------------------------------------
+    def _schedule_broadcast(self, payload: dict) -> None:
+        """Send a websocket message from this (non-async) thread, if the loop lives.
+
+        The server thread can end before this loop does - uvicorn shutting down,
+        a port that could not be bound, a reload. ``run_coroutine_threadsafe`` on
+        a closed loop raises ``RuntimeError`` (and with uvloop, a bare one), so
+        every caller goes through here and a dead loop only costs the message.
+        """
+        loop = self._loop
+        if self.hub is None or loop is None or loop.is_closed():
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(self.hub.broadcast(payload), loop)
+        except RuntimeError:  # loop closed between the check and the call
+            self._loop = None
+        except Exception:  # noqa: BLE001 - never let a websocket kill playback
+            logger.debug("broadcast failed", exc_info=True)
+
     def _on_engine_event(self, event: EngineEvent) -> None:
-        if self.hub is None or self._loop is None:
+        if self.hub is None:
             return
         payload = {"type": event.kind, "message": event.message, "data": event.data,
                    "status": self.engine.status()}
-        asyncio.run_coroutine_threadsafe(self.hub.broadcast(payload), self._loop)
+        self._schedule_broadcast(payload)
 
     def _on_sleep_timer(self) -> None:
         self.player.pause()
@@ -216,17 +234,31 @@ class Context:
 
         config = uvicorn.Config(app, host=host, port=port, log_level="warning", access_log=False)
         server = uvicorn.Server(config)
-        server_thread = threading.Thread(target=server.run, name="web", daemon=True)
 
-        async def _capture_loop():
-            self._loop = asyncio.get_running_loop()
-
-        # uvicorn creates its own loop; run a tiny task there to remember it.
+        # uvicorn creates its own event loop in the thread it runs in. Remember
+        # it from the startup hook, and forget it again when the server stops,
+        # so a broadcast never targets a loop that is already gone.
         @app.on_event("startup")
         async def _on_startup():
             self._loop = asyncio.get_running_loop()
             logger.info("web UI on http://%s:%s", host, port)
 
+        @app.on_event("shutdown")
+        async def _on_shutdown():
+            logger.info("web server stopped")
+            self._loop = None
+
+        def _serve():
+            try:
+                server.run()
+            except Exception:  # noqa: BLE001
+                # A port that cannot be bound (80 without root, 8080 taken) used
+                # to leave the box "active" with no listener at all.
+                logger.exception("the web server failed - cards still work, the UI does not")
+            finally:
+                self._loop = None
+
+        server_thread = threading.Thread(target=_serve, name="web", daemon=True)
         server_thread.start()
 
         def _handle_signal(signum, _frame):
@@ -290,9 +322,10 @@ class Context:
                     pass
             server.should_exit = True
             server_thread.join(timeout=5)
+            self._loop = None
 
     def _broadcast_status(self) -> None:
-        if self.hub is None or self._loop is None:
+        if self.hub is None:
             return
         payload = {
             "type": "status",
@@ -300,7 +333,7 @@ class Context:
             "timers": self.timers.state(),
             "reader": self.reader.status() if self.reader else {"ok": False, "error": self.reader_error},
         }
-        asyncio.run_coroutine_threadsafe(self.hub.broadcast(payload), self._loop)
+        self._schedule_broadcast(payload)
 
 
 def setup_logging(paths: Paths, level: str = "INFO") -> None:

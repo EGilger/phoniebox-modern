@@ -25,7 +25,7 @@ from typing import Callable, Optional
 
 from . import policy
 from .cards import CardRecord, CardStore
-from .players import Player, PlayerStatus
+from .players import Player, PlayerError, PlayerStatus
 from .progress import ProgressStore
 from .settings import SettingsStore
 
@@ -286,9 +286,19 @@ class PlaybackEngine:
             }
 
     def shutdown(self) -> None:
-        """Persist the position before the daemon exits."""
+        """Persist the position before the daemon exits.
+
+        The player may already be gone (MPD stopped, connection refused on a
+        SIGTERM), and that must not crash the shutdown: whatever was last
+        written stays, and the store is flushed either way.
+        """
         with self._lock:
             try:
-                self._save_position(self.player.get_status(), force=True)
+                try:
+                    status = self.player.get_status()
+                except PlayerError as exc:
+                    logger.warning("shutdown: player unreachable (%s) - keeping the last saved position", exc)
+                else:
+                    self._save_position(status, force=True)
             finally:
                 self.progress.flush()
