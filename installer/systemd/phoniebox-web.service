@@ -16,6 +16,10 @@ Environment=PB_HOME=@@HOME_DIR@@
 Environment=HOME=@@HOME_DIR@@
 # No root, no new privileges: the service may only touch its own folder.
 NoNewPrivileges=yes
+# The service user is not root, so binding :80 needs this one capability.
+# Without it the server dies at start-up while systemd still says "active".
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 PrivateTmp=yes
 ProtectSystem=full
 ProtectHome=read-only
