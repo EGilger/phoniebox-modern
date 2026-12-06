@@ -985,7 +985,16 @@ function confirmDialog(title, message, confirmLabel = 'OK') {
 
 // -------------------------------------------------------------------- cards
 
-const KIND_LABELS = { folder: 'Music folder', playlist: 'Playlist', radio: 'Web radio', podcast: 'Podcast' };
+const ACTION_LABELS = { volume_up: 'Volume up', volume_down: 'Volume down', play_pause: 'Start / Pause' };
+const ACTION_KIND_LIST = ['volume_up', 'volume_down', 'play_pause'];
+const KIND_LABELS = { folder: 'Music folder', playlist: 'Playlist', radio: 'Web radio', podcast: 'Podcast', ...ACTION_LABELS };
+/** One line describing what an action card does. */
+function actionDescription(card) {
+  if (card.kind === 'play_pause') return 'Swiping this card starts and pauses what is playing.';
+  const step = card.volume_step || 10;
+  return `Swiping this card turns the volume ${card.kind === 'volume_up' ? 'up' : 'down'} by ${step}%.`;
+}
+
 const MODE_LABELS = { swipe: 'Swipe to start', hold: 'Hold on the box', hold_restart: 'Hold, restart track' };
 const RESUME_LABELS = { restart: 'Start from the beginning', resume: 'Continue where it stopped' };
 const SECOND_LABELS = { toggle_pause: 'Pause / continue', restart: 'Start again', next_track: 'Next track', ignore: 'Do nothing' };
@@ -1109,8 +1118,17 @@ async function addCardDialog(presetUid = '') {
   const uidHint = el('p', { class: 'muted small', text: 'Swipe the card on the reader and the ID fills in by itself, or type it.' });
 
   const kindSelect = el('select', { class: 'text-input', id: 'add-kind', 'aria-label': 'What the card plays' },
-    [['folder', 'Music folder'], ['playlist', 'Playlist'], ['radio', 'Web radio'], ['podcast', 'Podcast']]
+    [['folder', 'Music folder'], ['playlist', 'Playlist'], ['radio', 'Web radio'], ['podcast', 'Podcast'],
+      ['volume_up', 'Volume up (no music)'], ['volume_down', 'Volume down (no music)'], ['play_pause', 'Start / Pause (no music)']]
       .map(([value, label]) => el('option', { value, text: label })));
+
+  // Only a volume card has a step; it is hidden for every other kind.
+  const stepSelect = el('select', { class: 'text-input', id: 'add-step', 'aria-label': 'Volume change per swipe' },
+    [[5, '5%'], [10, '10% (recommended)'], [15, '15%'], [20, '20%'], [25, '25%']]
+      .map(([value, label]) => el('option', { value: String(value), text: label })));
+  stepSelect.value = '10';
+  const stepWrap = labeled('Each swipe changes the volume by', stepSelect);
+  stepWrap.hidden = true;
 
   const folderSelect = el('select', { class: 'text-input', id: 'add-folder', 'aria-label': 'Folder' },
     folders.map((folder) => el('option', {
@@ -1129,11 +1147,24 @@ async function addCardDialog(presetUid = '') {
   const modeSelect = el('select', { class: 'text-input', id: 'add-mode', 'aria-label': 'Card behaviour' },
     [['swipe', 'Swipe to start (keeps playing)'], ['hold', 'Play only while the card is on the box'], ['hold_restart', 'Hold, and restart the track when put back']]
       .map(([value, label]) => el('option', { value, text: label })));
+  const resumeWrap = labeled('Where to start', resumeSelect);
+  const modeWrap = labeled('When the card comes off the box', modeSelect);
 
+  const ACTION_KINDS = ['volume_up', 'volume_down', 'play_pause'];
   const renderTarget = () => {
     const kind = kindSelect.value;
     targetWrap.replaceChildren();
-    if (kind === 'folder') {
+    const isAction = ACTION_KINDS.includes(kind);
+    stepWrap.hidden = !(kind === 'volume_up' || kind === 'volume_down');
+    // An action card has no source and no play settings, so hide what it ignores.
+    resumeWrap.hidden = isAction;
+    modeWrap.hidden = isAction;
+    if (isAction) {
+      const what = kind === 'play_pause'
+        ? 'This card starts and pauses whatever is playing. It needs no music of its own.'
+        : 'This card turns the volume up or down by the step below, every time it is swiped. It needs no music of its own.';
+      targetWrap.append(el('p', { class: 'muted small', text: what }));
+    } else if (kind === 'folder') {
       targetWrap.append(folders.length ? labeled('Folder', folderSelect)
         : el('p', { class: 'warn-card small', text: 'The library has no folders yet. Create one on the Library page first.' }));
     } else if (kind === 'playlist') {
@@ -1158,8 +1189,10 @@ async function addCardDialog(presetUid = '') {
   const save = async () => {
     const uid = uidInput.value.trim().toUpperCase();
     const kind = kindSelect.value;
+    const isAction = ['volume_up', 'volume_down', 'play_pause'].includes(kind);
     let target = '';
-    if (kind === 'folder') target = folderSelect.value || '';
+    if (isAction) target = '';
+    else if (kind === 'folder') target = folderSelect.value || '';
     else if (kind === 'playlist') target = playlistSelect.value || '';
     else target = urlInput.value.trim();
     if (!uid) {
@@ -1167,21 +1200,28 @@ async function addCardDialog(presetUid = '') {
       uidInput.focus();
       return;
     }
-    if (!target) {
+    if (!target && !isAction) {
       targetWrap.append(el('p', { class: 'error small', text: kind === 'folder'
         ? 'Pick a folder (or create one on the Library page).'
         : kind === 'playlist' ? 'Pick a playlist.' : 'Paste the stream or feed address.' }));
       return;
     }
     try {
-      await api.put(`/api/cards/${uid}`, {
+      const body = {
         kind,
         target,
-        title: titleInput.value.trim() || target.split('/').filter(Boolean).pop() || uid,
-        mode: modeSelect.value,
-        resume: resumeSelect.value,
-        second_swipe: 'toggle_pause',
-      });
+        title: titleInput.value.trim() || (isAction
+          ? ACTION_LABELS[kind]
+          : (target.split('/').filter(Boolean).pop() || uid)),
+      };
+      if (isAction) {
+        if (kind !== 'play_pause') body.volume_step = Number(stepSelect.value);
+      } else {
+        body.mode = modeSelect.value;
+        body.resume = resumeSelect.value;
+        body.second_swipe = 'toggle_pause';
+      }
+      await api.put(`/api/cards/${uid}`, body);
       clearInterval(watch);
       closeDialog();
       toast(`Card ${uid} added`, 'info');
@@ -1198,8 +1238,9 @@ async function addCardDialog(presetUid = '') {
       labeled('Card ID', uidInput), uidHint,
       labeled('What it plays', kindSelect), targetWrap,
       labeled('Name on the screen', titleInput),
-      labeled('Where to start', resumeSelect),
-      labeled('When the card comes off the box', modeSelect)),
+      resumeWrap,
+      modeWrap,
+      stepWrap),
     actions: [
       { label: 'Cancel', class: 'button ghost', onclick: () => { clearInterval(watch); closeDialog(); } },
       { label: 'Add card', class: 'button primary', onclick: save },
@@ -1218,7 +1259,9 @@ function buildCardList() {
           el('strong', { text: card.title || card.target || card.uid }),
           el('span', { class: 'chip', text: KIND_LABELS[card.kind] || card.kind })),
         el('div', { class: 'muted small mono', text: card.uid }),
-        el('div', { class: 'muted small', text: `${MODE_LABELS[card.mode] || card.mode} · ${RESUME_LABELS[card.resume] || card.resume} · 2nd swipe: ${SECOND_LABELS[card.second_swipe] || card.second_swipe}${card.shuffle ? ' · shuffle' : ''}${card.repeat ? ' · repeat' : ''}` }),
+        el('div', { class: 'muted small', text: card.is_action
+          ? actionDescription(card)
+          : `${MODE_LABELS[card.mode] || card.mode} · ${RESUME_LABELS[card.resume] || card.resume} · 2nd swipe: ${SECOND_LABELS[card.second_swipe] || card.second_swipe}${card.shuffle ? ' · shuffle' : ''}${card.repeat ? ' · repeat' : ''}` }),
         card.progress && (card.progress.position || card.progress.track_index)
           ? el('div', { class: 'muted small', text: `Saved: track ${(card.progress.track_index || 0) + 1}, ${formatTime(card.progress.position)}` })
           : null,
@@ -1295,10 +1338,31 @@ async function editCard(card) {
   const secondSelect = selectFrom(SECOND_LABELS, card.second_swipe, 'Second swipe');
   const shuffleBox = el('input', { type: 'checkbox', checked: !!card.shuffle, id: 'card-shuffle' });
   const repeatBox = el('input', { type: 'checkbox', checked: !!card.repeat, id: 'card-repeat' });
+  const stepSelect = el('select', { class: 'text-input', 'aria-label': 'Volume change per swipe' },
+    [[5, '5%'], [10, '10%'], [15, '15%'], [20, '20%'], [25, '25%']]
+      .map(([value, label]) => el('option', { value: String(value), text: label, selected: (card.volume_step || 10) === value })));
+  const stepWrap = labeled('Each swipe changes the volume by', stepSelect);
+  const modeWrap = labeled('When the card is put on', modeSelect);
+  const resumeWrap = labeled('Where to start', resumeSelect);
+  const secondWrap = labeled('Second swipe', secondSelect);
+  const playOptions = el('div', { class: 'row wrap gap' },
+    el('label', { class: 'check', for: 'card-shuffle' }, shuffleBox, ' Shuffle'),
+    el('label', { class: 'check', for: 'card-repeat' }, repeatBox, ' Repeat'));
 
   function drawTarget() {
     const kind = kindSelect.value;
     targetWrap.replaceChildren();
+    const isAction = ACTION_KIND_LIST.includes(kind);
+    stepWrap.hidden = !(kind === 'volume_up' || kind === 'volume_down');
+    modeWrap.hidden = isAction;
+    resumeWrap.hidden = isAction;
+    secondWrap.hidden = isAction;
+    playOptions.hidden = isAction;
+    if (isAction) {
+      targetWrap.append(el('p', { class: 'muted small', text: actionDescription({ kind, volume_step: Number(stepSelect.value) }) }));
+      checkWarnings();
+      return;
+    }
     if (kind === 'folder') {
       targetWrap.append(labeled('Folder', el('select', { class: 'text-input', id: 'card-target' },
         folders.map((folder) => el('option', { value: folder.value, text: folder.label, selected: folder.value === card.target })))));
@@ -1344,12 +1408,11 @@ async function editCard(card) {
       labeled('Name', titleInput),
       labeled('Content', kindSelect),
       targetWrap,
-      labeled('When the card is put on', modeSelect),
-      labeled('Where to start', resumeSelect),
-      labeled('Second swipe', secondSelect),
-      el('div', { class: 'row wrap gap' },
-        el('label', { class: 'check', for: 'card-shuffle' }, shuffleBox, ' Shuffle'),
-        el('label', { class: 'check', for: 'card-repeat' }, repeatBox, ' Repeat')),
+      modeWrap,
+      resumeWrap,
+      secondWrap,
+      stepWrap,
+      playOptions,
       warningBox,
       el('div', { class: 'row gap end' },
         el('button', { class: 'button ghost', value: 'cancel', text: 'Cancel' }),
@@ -1357,19 +1420,25 @@ async function editCard(card) {
   document.body.append(dialog);
   dialog.addEventListener('close', async () => {
     const accepted = dialog.returnValue === 'ok';
+    const kind = kindSelect.value;
+    const isAction = ACTION_KIND_LIST.includes(kind);
     const payload = {
-      kind: kindSelect.value,
-      target: ($('#card-target', dialog)?.value || '').trim(),
-      title: titleInput.value.trim(),
-      mode: modeSelect.value,
-      resume: resumeSelect.value,
-      second_swipe: secondSelect.value,
-      shuffle: shuffleBox.checked,
-      repeat: repeatBox.checked,
+      kind,
+      target: isAction ? '' : ($('#card-target', dialog)?.value || '').trim(),
+      title: titleInput.value.trim() || (isAction ? ACTION_LABELS[kind] : ''),
     };
+    if (isAction) {
+      if (kind !== 'play_pause') payload.volume_step = Number(stepSelect.value);
+    } else {
+      payload.mode = modeSelect.value;
+      payload.resume = resumeSelect.value;
+      payload.second_swipe = secondSelect.value;
+      payload.shuffle = shuffleBox.checked;
+      payload.repeat = repeatBox.checked;
+    }
     dialog.remove();
     if (!accepted) return;
-    if (!payload.target) {
+    if (!payload.target && !isAction) {
       toast('Choose the content for this card first.', 'error');
       return;
     }

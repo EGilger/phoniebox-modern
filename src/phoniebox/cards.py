@@ -11,14 +11,21 @@ File format (``config/cards.yaml``)::
       "A1B2C3D4":
         title: "Peppa Pig"
         kind: folder            # folder | playlist | radio | podcast
+                                # or an action card, which plays nothing:
+                                # volume_up | volume_down | play_pause
         target: "Kids/Peppa"    # relative to the audio library
         mode: hold              # swipe | hold | hold_restart   (null = default)
         resume: resume          # resume | restart              (null = default)
         second_swipe: next_track  # toggle_pause | restart | next_track | ignore (null = default)
         shuffle: false
         repeat: false
+        volume_step: 10         # volume_up / volume_down only: 5 | 10 | 15 | 20 | 25
         created: "2026-12-04T20:00:00+00:00"
         updated: "2026-12-04T20:00:00+00:00"
+      "11111111":
+        title: "Volume up"      # an action card: it acts on the player
+        kind: volume_up
+        volume_step: 10
 """
 
 from __future__ import annotations
@@ -36,10 +43,13 @@ from typing import Any, Iterable, Optional
 import yaml
 
 from .policy import (
+    ACTION_KINDS,
+    ALL_KINDS,
     PLAY_MODES,
     RESUME_POLICIES,
     SECOND_SWIPE_ACTIONS,
     SOURCE_KINDS,
+    VOLUME_STEPS,
     Card,
 )
 
@@ -78,6 +88,9 @@ def normalise_uid(uid: str) -> str:
 def normalise_target(kind: str, target: str) -> str:
     """Validate a source target for the given kind and return it canonical."""
     target = (target or "").strip()
+    if kind in ACTION_KINDS:
+        # A volume or play/pause card has nothing to point at.
+        return ""
     if kind in ("folder", "playlist"):
         if not target:
             raise CardError(f"a {kind} card needs a {kind} path")
@@ -92,7 +105,9 @@ def normalise_target(kind: str, target: str) -> str:
         if not re.match(r"^https?://", target):
             raise CardError("a podcast card needs an http(s):// feed URL")
         return target
-    raise CardError(f"unknown source kind {kind!r}; expected one of {', '.join(SOURCE_KINDS)}")
+    raise CardError(
+        f"unknown card kind {kind!r}; expected one of {', '.join(ALL_KINDS)}"
+    )
 
 
 @dataclass
@@ -106,6 +121,7 @@ class CardRecord:
     second_swipe: Optional[str] = None
     shuffle: Optional[bool] = None
     repeat: Optional[bool] = None
+    volume_step: Optional[int] = None
     created: str = ""
     updated: str = ""
 
@@ -120,6 +136,7 @@ class CardRecord:
             second_swipe=self.second_swipe,
             shuffle=self.shuffle,
             repeat=self.repeat,
+            volume_step=self.volume_step,
         )
 
     def to_dict(self) -> dict:
@@ -132,6 +149,7 @@ class CardRecord:
             "second_swipe": self.second_swipe,
             "shuffle": self.shuffle,
             "repeat": self.repeat,
+            "volume_step": self.volume_step,
             "created": self.created,
             "updated": self.updated,
         }
@@ -141,7 +159,7 @@ class CardRecord:
         if not isinstance(data, dict):
             raise CardError(f"card {uid}: expected a mapping")
         kind = data.get("kind", "folder")
-        if kind not in SOURCE_KINDS:
+        if kind not in ALL_KINDS:
             raise CardError(f"card {uid}: unknown kind {kind!r}")
         record = cls(
             uid=normalise_uid(uid),
@@ -153,6 +171,7 @@ class CardRecord:
             second_swipe=_optional_choice(data, "second_swipe", SECOND_SWIPE_ACTIONS, uid),
             shuffle=_optional_bool(data, "shuffle", uid),
             repeat=_optional_bool(data, "repeat", uid),
+            volume_step=_optional_volume_step(data, "volume_step", uid),
             created=str(data.get("created") or ""),
             updated=str(data.get("updated") or ""),
         )
@@ -167,6 +186,21 @@ def _optional_choice(data: dict, key: str, allowed: Iterable[str], uid: str) -> 
     if value not in allowed:
         raise CardError(f"card {uid}: {key} must be one of {', '.join(allowed)} (got {value!r})")
     return value
+
+
+def _optional_volume_step(data: dict, key: str, uid: str) -> Optional[int]:
+    value = data.get(key)
+    if value is None or value == "":
+        return None
+    try:
+        step = int(value)
+    except (TypeError, ValueError):
+        raise CardError(f"card {uid}: {key} must be a number of percent") from None
+    if step not in VOLUME_STEPS:
+        raise CardError(
+            f"card {uid}: {key} must be one of {', '.join(str(s) for s in VOLUME_STEPS)} (got {step})"
+        )
+    return step
 
 
 def _optional_bool(data: dict, key: str, uid: str) -> Optional[bool]:

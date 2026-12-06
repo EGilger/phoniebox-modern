@@ -38,6 +38,13 @@ from .settings import SettingsError, password_hash, password_matches
 
 logger = logging.getLogger(__name__)
 
+#: What an action card is called in the UI.
+ACTION_LABELS = {
+    "volume_up": "Volume up",
+    "volume_down": "Volume down",
+    "play_pause": "Start / Pause",
+}
+
 COOKIE_NAME = "phoniebox_admin"
 COOKIE_MAX_AGE = 60 * 60 * 12
 
@@ -365,6 +372,8 @@ def create_app(context) -> FastAPI:
     # ------------------------------------------------------------------ cards
     def _missing_target(record) -> str:
         """A plain-language message when a card points at something absent."""
+        if record.kind in policy.ACTION_KINDS:
+            return ""
         library = context.library
         try:
             if record.kind == "folder":
@@ -383,6 +392,11 @@ def create_app(context) -> FastAPI:
         """A card as the UI needs it: settings, combined-setting warnings, position."""
         item = record.to_dict()
         item["uid"] = record.uid
+        if record.kind in policy.ACTION_KINDS:
+            # An action card is described by what it does, not by a path.
+            item["label"] = ACTION_LABELS.get(record.kind, record.kind)
+            item["action"] = record.kind
+            item["is_action"] = True
         item["warnings"] = [
             {"code": w.code, "message": w.message, "field": w.field}
             for w in policy.card_warnings(engine.config_for(record))

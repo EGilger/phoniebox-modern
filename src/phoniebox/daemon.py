@@ -107,6 +107,9 @@ class Context:
     def resolve_tracks(self, record: CardRecord) -> list[str]:
         """Turn a card's target into an ordered list of MPD URIs."""
         library = self.library
+        if record.kind in ("volume_up", "volume_down", "play_pause"):
+            # An action card plays nothing of its own.
+            return []
         if record.kind == "folder":
             return library.tracks(record.target, recursive=True)
         if record.kind == "playlist":

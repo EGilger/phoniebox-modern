@@ -27,6 +27,13 @@ from typing import Optional
 
 #: Behaviour values accepted by the web UI / API.
 SOURCE_KINDS = ("folder", "playlist", "radio", "podcast")
+#: Cards that do something to the player instead of playing a source: a
+#: volume card and a play/pause card. They are what makes a box usable with
+#: no phone in your hand.
+ACTION_KINDS = ("volume_up", "volume_down", "play_pause")
+ALL_KINDS = SOURCE_KINDS + ACTION_KINDS
+#: How much one placement of a volume card changes the volume.
+VOLUME_STEPS = (5, 10, 15, 20, 25)
 PLAY_MODES = ("swipe", "hold", "hold_restart")
 SECOND_SWIPE_ACTIONS = ("toggle_pause", "restart", "next_track", "ignore")
 RESUME_POLICIES = ("resume", "restart")
@@ -70,9 +77,11 @@ class Card:
     second_swipe: Optional[str] = None
     shuffle: Optional[bool] = None
     repeat: Optional[bool] = None
+    #: Only for volume cards: how much one placement changes the volume.
+    volume_step: Optional[int] = None
 
     def __post_init__(self):
-        if self.kind not in SOURCE_KINDS:
+        if self.kind not in ALL_KINDS:
             raise ValueError(f"unknown source kind {self.kind!r}")
         for name in ("mode", "resume", "second_swipe"):
             value = getattr(self, name)
@@ -84,6 +93,11 @@ class Card:
                 }[name]
                 if value not in allowed:
                     raise ValueError(f"invalid {name} {value!r} for card {self.uid}")
+        if self.volume_step is not None and int(self.volume_step) not in VOLUME_STEPS:
+            raise ValueError(
+                f"invalid volume_step {self.volume_step!r} for card {self.uid}; "
+                f"expected one of {', '.join(str(step) for step in VOLUME_STEPS)}"
+            )
 
 
 @dataclass(frozen=True)
@@ -223,6 +237,14 @@ class Stop:
 
 
 @dataclass(frozen=True)
+class VolumeChange:
+    """A volume card: turn the volume up or down by ``delta``."""
+
+    delta: int
+    reason: str
+
+
+@dataclass(frozen=True)
 class NoOp:
     """Nothing happens on purpose - ``reason`` says why, for the UI and logs."""
 
@@ -281,6 +303,29 @@ class ReaderState:
     track_count: Optional[int] = None
 
 
+def _on_action_card(cfg: CardConfig, state: ReaderState) -> object:
+    """A volume or play/pause card was placed on the reader.
+
+    These cards act on the *player*, not on a source, so they never take over
+    the session: a child can turn the music down and the story keeps playing
+    under the same card. They also act on every placement, not only the first
+    one, which is what a "volume up" card has to do; the same card placed again
+    within the engine's debounce window is still ignored there.
+    """
+    kind = cfg.card.kind
+    if kind in ("volume_up", "volume_down"):
+        step = cfg.card.volume_step or 10
+        return VolumeChange(
+            delta=step if kind == "volume_up" else -step,
+            reason=f"{kind.replace('_', ' ')} card: {step:+d}",
+        )
+    if kind == "play_pause":
+        if not state.loaded:
+            return NoOp(reason="play/pause card: nothing is loaded to pause")
+        return TogglePause(reason="play/pause card")
+    raise ValueError(f"not an action card: {kind!r}")
+
+
 def on_card_present(
     cfg: CardConfig,
     state: ReaderState,
@@ -305,6 +350,8 @@ def on_card_present(
        from the beginning if it says "restart".
     """
     uid = cfg.card.uid
+    if cfg.card.kind in ACTION_KINDS:
+        return _on_action_card(cfg, state)
     is_active = state.active_uid == uid and state.loaded
 
     # 1. held card re-reported while playing
@@ -361,6 +408,8 @@ def on_card_removed(cfg: CardConfig, state: ReaderState) -> object:
       the current track.
     * A card that does not own the current session is ignored.
     """
+    if cfg.card.kind in ACTION_KINDS:
+        return NoOp(reason="action card: removing it does nothing")
     if state.active_uid != cfg.card.uid:
         return NoOp(reason="card removed is not the active card")
     if not cfg.is_hold:
@@ -440,6 +489,17 @@ def card_warnings(cfg: CardConfig) -> list[Warning]:
             )
         )
 
+    if cfg.card.kind in ACTION_KINDS:
+        warnings.append(
+            Warning(
+                code="settings_on_action_card",
+                field="kind",
+                message=(
+                    "This card changes the player instead of playing something, so "
+                    "resume, play mode and shuffle have no effect on it."
+                ),
+            )
+        )
     if cfg.card.kind in LIVE_KINDS and cfg.shuffle:
         warnings.append(
             Warning(

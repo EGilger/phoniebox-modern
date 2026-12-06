@@ -18,8 +18,14 @@ own protocol, a FastAPI service, and a phone-first web UI.
 ## What it does
 
 - **Cards** play a folder, a playlist, a web radio stream or a podcast feed.
+- **Action cards** that play nothing and act on the box instead: **volume up**,
+  **volume down** (5–25 % per swipe) and **start / pause**. A child can change
+  the volume or pause a story without a phone, and the card that owns the music
+  keeps owning it.
 - **Per card, editable in the UI**: resume vs restart, hold vs swipe, what the
   second swipe does, shuffle, repeat.
+- **Play from the phone**: a play button on every folder, track and playlist in
+  the Library, to check the speaker without a card.
 - **Resume** keeps track *and* second, survives reboots and power loss.
 - **Audio output** selectable in the UI: 3.5 mm jack, USB sound card, I2S amp
   (MAX98357A) or a Bluetooth speaker.

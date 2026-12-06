@@ -144,7 +144,10 @@ class PlaybackEngine:
             now = self._clock()
             debounce = float(self.settings.get("playback.ignore_same_card_within", 1.5))
             same_card = self.active_uid == record.uid
-            if same_card and (now - self.last_card_event) < debounce:
+            # A volume card is placed again and again on purpose; only a source
+            # card that is still playing is debounced.
+            if record.kind not in policy.ACTION_KINDS and same_card \
+                    and (now - self.last_card_event) < debounce:
                 return {"action": "debounced", "uid": record.uid}
             self.last_card_event = now
 
@@ -199,6 +202,13 @@ class PlaybackEngine:
                        track_index=action.track_index, position=action.position)
             return {"action": "play", "reason": action.reason, "track_index": action.track_index,
                     "position": action.position}
+
+        if isinstance(action, policy.VolumeChange):
+            before = self.player.get_status().volume
+            after = self.set_volume(before + action.delta)
+            self._emit("volume", f"{action.reason} - {before}% -> {after}%", uid=uid,
+                       volume=after, delta=action.delta)
+            return {"action": "volume", "volume": after, "previous": before}
 
         if isinstance(action, policy.Resume):
             self.player.play()
