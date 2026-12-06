@@ -112,13 +112,24 @@ class PlaybackEngine:
             track_count=len(self.session_tracks) or None,
         )
 
-    def _apply_volume_cap(self) -> None:
+    def volume_cap(self) -> int:
+        """The highest volume the box allows: the lower of the two limits.
+
+        A child's volume limit is a ceiling for every screen, not a second
+        setting the parent has to raise as well: a parent who lifts the
+        maximum to 85 does not expect the box to stop at 60.
+        """
         cap = int(self.settings.get("playback.max_volume", 100))
         kid_cap = int(self.settings.get("kid_mode.volume_limit", 100))
-        cap = min(cap, kid_cap)
-        status = self.player.get_status()
-        if status.volume > cap:
-            self.player.set_volume(cap)
+        return max(0, min(100, cap, kid_cap))
+
+    def apply_volume_cap(self) -> None:
+        """Pull the running player down to the current cap, if it is above it."""
+        with self._lock:
+            cap = self.volume_cap()
+            status = self.player.get_status()
+            if status.volume > cap:
+                self.player.set_volume(cap)
 
     def _save_position(self, status: PlayerStatus, *, force: bool = False) -> None:
         if self.active_uid is None:
@@ -195,7 +206,7 @@ class PlaybackEngine:
             self.player.set_volume(int(self.settings.get("playback.startup_volume", 40))
                                    if action.position == 0 and action.track_index == 0
                                    else self.player.get_status().volume)
-            self._apply_volume_cap()
+            self.apply_volume_cap()
             self.player.play()
             self._save_position(self.player.get_status(), force=True)
             self._emit("play", action.reason, uid=uid, target=record.target,
@@ -332,7 +343,7 @@ class PlaybackEngine:
             self.session_tracks = tracks
             self._last_saved_position = (-1, -1.0)
             self.player.load(tracks, start_index=0, position=0.0)
-            self._apply_volume_cap()
+            self.apply_volume_cap()
             self.player.play()
             self.progress.set(PREVIEW_UID, 0, 0.0)
         status = self.player.get_status()
@@ -349,7 +360,7 @@ class PlaybackEngine:
             status = self.player.get_status()
             if status.loaded:
                 self._save_position(status)
-            self._apply_volume_cap()
+            self.apply_volume_cap()
             if (
                 self.active_uid is not None
                 and status.state == "stop"
@@ -363,11 +374,7 @@ class PlaybackEngine:
 
     def set_volume(self, volume: int) -> int:
         with self._lock:
-            cap = min(
-                int(self.settings.get("playback.max_volume", 100)),
-                int(self.settings.get("kid_mode.volume_limit", 100)),
-            )
-            volume = max(0, min(int(volume), cap))
+            volume = max(0, min(int(volume), self.volume_cap()))
             self.player.set_volume(volume)
             return volume
 
@@ -392,10 +399,7 @@ class PlaybackEngine:
                 },
                 "last_scanned_uid": self.last_scanned_uid,
                 "last_action": self.last_action,
-                "max_volume": min(
-                    int(self.settings.get("playback.max_volume", 100)),
-                    int(self.settings.get("kid_mode.volume_limit", 100)),
-                ),
+                "max_volume": self.volume_cap(),
             }
 
     def shutdown(self) -> None:

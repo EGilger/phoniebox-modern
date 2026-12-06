@@ -150,6 +150,13 @@ sets the card's `Playback Path` to `HP` when the card has that control. 85 % is
 the default because the Pi's headphone amp clips above that. If the level is
 muted, the page says so rather than unmuting behind your back.
 
+**One volume ceiling.** The box stops at the lower of *Maximum volume*
+(`playback.max_volume`) and *Volume limit for the child screen*
+(`kid_mode.volume_limit`) - both default to 60 so a new box is quiet. Editing
+either number on Settings > Volume moves both, so raising the maximum to 85
+does reach 85. Lowering one pulls a playing box down at once. A patch that
+sets both numbers keeps both, and the lower one still wins.
+
 **Bluetooth headphones.** Settings > Audio lists what the box knows, with a
 *Find headphones* button (a 12 s scan), *Pair*, *Connect*, *Disconnect* and
 *Forget*. Pairing talks to BlueZ over D-Bus with a pairing agent, so a headset

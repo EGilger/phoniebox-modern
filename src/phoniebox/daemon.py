@@ -163,6 +163,9 @@ class Context:
     def on_settings_changed(self, patch: dict) -> None:
         if "playback" in patch:
             self.progress.flush_interval = float(self.settings.get("playback.resume_save_interval", 5))
+        if "playback" in patch or "kid_mode" in patch:
+            # A limit that was lowered must bite now, not at the next card.
+            self.engine.apply_volume_cap()
         if "timers" in patch:
             self.timers.set_idle_shutdown(int(self.settings.get("timers.idle_shutdown_minutes", 0)))
         if "reader" in patch:

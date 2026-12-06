@@ -244,6 +244,7 @@ class SettingsStore:
         """
         with self._lock:
             candidate = _deep_merge(self._data, patch)
+            _sync_volume_limits(candidate, patch)
             problems = validate(candidate)
             if problems:
                 raise SettingsError("; ".join(problems))
@@ -261,6 +262,33 @@ class SettingsStore:
     def save(self) -> None:
         with self._lock:
             self._write()
+
+
+def _sync_volume_limits(data: dict, patch: dict) -> None:
+    """Keep the two volume limits in step when only one of them is changed.
+
+    A box has one ceiling: the lower of playback.max_volume and
+    kid_mode.volume_limit. Editing one number on the Settings page and finding
+    the box still stops at the other one is a puzzle no parent should have to
+    solve, so moving either limit moves both. A patch that sets both keeps
+    exactly what it asked for (the lower one still wins at run time).
+    """
+    playback = patch.get("playback") if isinstance(patch.get("playback"), dict) else {}
+    kid = patch.get("kid_mode") if isinstance(patch.get("kid_mode"), dict) else {}
+    has_max = "max_volume" in playback
+    has_kid = "volume_limit" in kid
+    if has_max == has_kid:
+        return
+    if has_max:
+        value = playback["max_volume"]
+    else:
+        value = kid["volume_limit"]
+    if not isinstance(value, int) or isinstance(value, bool):
+        return
+    if not 0 <= value <= 100:
+        return
+    data.setdefault("playback", {})["max_volume"] = value
+    data.setdefault("kid_mode", {})["volume_limit"] = value
 
 
 def _dump_yaml(data: dict) -> str:
