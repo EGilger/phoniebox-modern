@@ -260,7 +260,9 @@ APT_PACKAGES="mpd mpc alsa-utils avahi-daemon libnss-mdns samba samba-common-bin
     python3-spidev python3-gpiozero python3-evdev"
 
 # Packages that may not exist on every release: try them, do not fail on them.
-APT_OPTIONAL="bluez bluez-tools pulseaudio-utils python3-lgpio"
+# bluez + the D-Bus system daemon are what the Bluetooth panel talks to; without
+# them the app still runs and the panel says Bluetooth is unavailable.
+APT_OPTIONAL="bluez bluez-tools dbus pulseaudio-utils python3-lgpio"
 
 # libgpiod: the shared library is libgpiod2 on bookworm and libgpiod3 on trixie
 # (Debian 13). liblgpio is what the RC522 driver actually uses for the reset

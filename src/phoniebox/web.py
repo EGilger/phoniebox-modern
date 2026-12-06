@@ -30,6 +30,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__, backup, diagnostics, policy
+from . import audio as audio_module
 from .audio import AudioManager
 from .cards import CardError, CardRecord, normalise_uid
 from .library import Library, LibraryError
@@ -582,6 +583,97 @@ def create_app(context) -> FastAPI:
     @app.get("/api/audio")
     def audio_get():
         return audio.current()
+
+    # -- the 3.5 mm jack level ---------------------------------------------
+    # MPD runs with mixer_type "software", so its volume never reaches the
+    # card's hardware mixer, which powers up at ~40 % - that is why the jack is
+    # quiet. These two endpoints read and set that hardware level directly.
+    @app.get("/api/audio/jack")
+    def audio_jack_get():
+        card = audio_module.jack_card()
+        return {
+            "card": card,
+            "level": audio_module.jack_level(card),
+            "control": audio_module.JACK_VOLUME_CONTROL,
+            "recommended": audio_module.JACK_DEFAULT_LEVEL,
+            "present": card is not None,
+        }
+
+    @app.post("/api/audio/jack")
+    def audio_jack_post(payload: dict, request: Request):
+        require_admin(request)
+        try:
+            level = int(payload.get("level", audio_module.JACK_DEFAULT_LEVEL))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="level must be a number from 0 to 100") from exc
+        if not 0 <= level <= 100:
+            raise HTTPException(status_code=400, detail="level must be from 0 to 100")
+        return audio_module.set_jack_level(level)
+
+    # -- Bluetooth headphones ----------------------------------------------
+    # Pairing needs a human in the loop (a headset may want a confirmation), so
+    # these are separate calls the UI makes in order: scan, pair, connect.
+    def _bluetooth_call(coro_factory):
+        """Run one Bluetooth call and turn a BlueZ refusal into a 400 the UI can show."""
+        from .audio import BluetoothError, run_bluetooth
+
+        try:
+            return run_bluetooth(coro_factory())
+        except BluetoothError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/bluetooth")
+    def bluetooth_get():
+        from .audio import BluetoothError
+
+        manager = audio_module.BluetoothManager(settings)
+        try:
+            adapter = _bluetooth_call(manager.adapter_state)
+            devices = _bluetooth_call(manager.known_devices)
+        except HTTPException as exc:
+            # No bluez / no D-Bus: say so instead of failing the page.
+            return {"available": False, "error": str(exc.detail), "adapter": None,
+                    "devices": [], "selected": ""}
+        return {"available": True, "error": None, "adapter": adapter, "devices": devices,
+                "selected": settings.section("audio").get("bluetooth_mac", "")}
+
+    @app.post("/api/bluetooth/power")
+    def bluetooth_power(payload: dict, request: Request):
+        require_admin(request)
+        manager = audio_module.BluetoothManager(settings)
+        return _bluetooth_call(lambda: manager.set_powered(bool(payload.get("on", True))))
+
+    @app.post("/api/bluetooth/scan")
+    def bluetooth_scan(payload: dict | None = None, request: Request = None):
+        require_admin(request)
+        seconds = float((payload or {}).get("seconds", 12))
+        manager = audio_module.BluetoothManager(settings)
+        devices = _bluetooth_call(lambda: manager.scan(seconds))
+        return {"devices": devices}
+
+    @app.post("/api/bluetooth/pair")
+    def bluetooth_pair(payload: dict, request: Request):
+        require_admin(request)
+        manager = audio_module.BluetoothManager(settings)
+        return _bluetooth_call(lambda: manager.pair(str(payload.get("mac", ""))))
+
+    @app.post("/api/bluetooth/connect")
+    def bluetooth_connect(payload: dict, request: Request):
+        require_admin(request)
+        manager = audio_module.BluetoothManager(settings)
+        return _bluetooth_call(lambda: manager.connect(str(payload.get("mac", ""))))
+
+    @app.post("/api/bluetooth/disconnect")
+    def bluetooth_disconnect(payload: dict, request: Request):
+        require_admin(request)
+        manager = audio_module.BluetoothManager(settings)
+        return _bluetooth_call(lambda: manager.disconnect(str(payload.get("mac", ""))))
+
+    @app.post("/api/bluetooth/forget")
+    def bluetooth_forget(payload: dict, request: Request):
+        require_admin(request)
+        manager = audio_module.BluetoothManager(settings)
+        return _bluetooth_call(lambda: manager.forget(str(payload.get("mac", ""))))
 
     @app.post("/api/audio")
     def audio_post(payload: dict, request: Request):

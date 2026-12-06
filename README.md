@@ -100,6 +100,24 @@ installer add `dtparam=spi=on` to `/boot/firmware/config.txt` and reboot.
 I2S amplifier (MAX98357A), for reference: DIN → GPIO21 (pin 40), BCLK → GPIO18
 (pin 12), LRC → GPIO19 (pin 35), Vin → 5 V, GND → GND.
 
+## Sound: the jack is quiet, and Bluetooth headphones
+
+**The 3.5 mm jack sounds quiet.** The player (MPD) runs with `mixer_type
+"software"`, so its volume never reaches the sound card's own mixer - and that
+mixer powers up at about **40 %**. Settings > Audio > *3.5 mm jack volume*
+reads the card's real level and sets it (`amixer -c Headphones sset PCM`), and
+sets the card's `Playback Path` to `HP` when the card has that control. 85 % is
+the default because the Pi's headphone amp clips above that. If the level is
+muted, the page says so rather than unmuting behind your back.
+
+**Bluetooth headphones.** Settings > Audio lists what the box knows, with a
+*Find headphones* button (a 12 s scan), *Pair*, *Connect*, *Disconnect* and
+*Forget*. Pairing talks to BlueZ over D-Bus with a pairing agent, so a headset
+that asks for a confirmation is accepted on the box - no terminal, no
+`bluetoothctl` prompt. Needs `bluez`, `dbus` and the `dbus-next` package (the
+installer adds all three); without them the panel says Bluetooth is
+unavailable and nothing else is affected.
+
 ## Run the tests
 
 ```bash

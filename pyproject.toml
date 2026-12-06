@@ -32,6 +32,8 @@ hardware = [
     "gpiozero>=2.0",
     "lgpio>=0.2",
     "evdev>=1.6",
+    # Bluetooth pairing through BlueZ over D-Bus (Settings > Audio).
+    "dbus-next>=0.2.3",
 ]
 dev = [
     "pytest>=8.0",

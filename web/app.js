@@ -1671,6 +1671,15 @@ async function renderAudio(main) {
     return;
   }
   main.replaceChildren();
+  // The jack's hardware level is read separately: it is a different question
+  // from which output is chosen.
+  let jack = null;
+  try {
+    jack = await api.get('/api/audio/jack');
+  } catch (error) {
+    jack = { present: false, error: describeError(error) };
+  }
+  audio.jack = jack;
   const outputs = [
     ['jack', 'Headphone jack', 'The 3.5 mm socket on the Pi.'],
     ['usb', 'USB speaker or sound card', 'Plugged into a USB port.'],
@@ -1694,13 +1703,156 @@ async function renderAudio(main) {
         : el('input', { class: 'text-input', name: 'device_name', value: audio.device_name || '', placeholder: 'No sound card detected yet' })),
       labeled('I2S amplifier', el('select', { class: 'text-input', name: 'i2s_overlay' },
         overlays.map((overlay) => el('option', { value: overlay, text: overlay, selected: overlay === audio.i2s_overlay })))),
-      labeled('Bluetooth speaker', bt.length
-        ? el('select', { class: 'text-input', name: 'bluetooth_mac' }, bt.map((device) => el('option', { value: device.mac || device, text: `${device.name || device.mac || device} (${device.mac || ''})`, selected: (device.mac || device) === audio.bluetooth_mac })))
-        : el('input', { class: 'text-input', name: 'bluetooth_mac', value: audio.bluetooth_mac || '', placeholder: 'AA:BB:CC:DD:EE:FF' })),
+      el('div', { class: 'card stack', id: 'bt-panel' },
+        el('h2', { text: 'Bluetooth headphones or speaker' }),
+        el('p', { class: 'muted small', id: 'bt-hint', text: 'Looking for the Bluetooth adapter…' })),
+      el('div', { class: 'card stack' },
+        el('h2', { text: '3.5 mm jack volume' }),
+        el('p', { class: 'muted small', text: 'The jack has its own hardware level, which the player never touches. If it sounds quiet, raise it here.' }),
+        el('div', { class: 'row gap' },
+          el('input', { type: 'range', id: 'jack-level', min: '0', max: '100', step: '1', value: String(audio.jack?.level ?? audio.jack?.recommended ?? 85), 'aria-label': 'Jack volume' }),
+          el('span', { id: 'jack-level-value', class: 'mono', text: String(audio.jack?.level ?? '—') })),
+        el('button', { class: 'button', type: 'button', id: 'jack-apply', text: 'Set jack volume' }),
+        el('p', { class: 'muted small', id: 'jack-hint', text: '' })),
       el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'apply_now' }), ' Write the boot config now (a reboot is needed for I2S)'),
       el('p', { class: 'muted small', text: `Boot config: ${audio.config_file || 'not found'}` })),
     el('button', { class: 'button primary', type: 'submit', text: 'Use this output' }));
   main.append(form);
+
+  // The jack level and the Bluetooth panel live outside the form: they act at
+  // once, and must not be undone by pressing "Use this output".
+  const jackButton = $('#jack-apply');
+  const jackSlider = $('#jack-level');
+  const jackValue = $('#jack-level-value');
+  const jackHint = $('#jack-hint');
+  if (!audio.jack || audio.jack.present === false) {
+    jackHint.textContent = 'No 3.5 mm jack card found. Enable it with dtparam=audio=on in the boot config and reboot.';
+    jackSlider.disabled = true;
+    jackButton.disabled = true;
+  } else {
+    jackHint.textContent = `Card "${audio.jack.card}", control ${audio.jack.control}. ${audio.jack.level}% right now.`;
+    jackSlider.addEventListener('input', () => { jackValue.textContent = jackSlider.value; });
+    jackButton.addEventListener('click', async () => {
+      jackButton.disabled = true;
+      try {
+        const result = await api.post('/api/audio/jack', { level: Number(jackSlider.value) });
+        jackHint.textContent = (result.steps || []).join(' · ') || `Set to ${result.percent}%`;
+        if (result.percent != null) {
+          jackSlider.value = String(result.percent);
+          jackValue.textContent = String(result.percent);
+        }
+        toast(`Jack volume set to ${result.percent ?? '?'}%`, 'info');
+      } catch (error) {
+        toast(describeError(error), 'error', 7000);
+      } finally {
+        jackButton.disabled = false;
+      }
+    });
+  }
+  buildBluetoothPanel($('#bt-panel'));
+}
+
+// ------------------------------------------------------------- bluetooth
+
+const BT_ICON = { audio: '🎧', headset: '🎧', 'audio-card': '🔊', keyboard: '⌨️', input: '🎮' };
+
+async function buildBluetoothPanel(panel) {
+  if (!panel) return;
+  const hint = $('#bt-hint');
+  let data;
+  try {
+    data = await api.get('/api/bluetooth');
+  } catch (error) {
+    hint.textContent = describeError(error);
+    return;
+  }
+  panel.replaceChildren(el('h2', { text: 'Bluetooth headphones or speaker' }));
+  if (!data.available) {
+    panel.append(
+      el('p', { class: 'warn-card small', text: data.error || 'Bluetooth is not available on this box.' }),
+      el('p', { class: 'muted small', text: 'On the Pi: sudo apt install bluez dbus, then re-run the installer so the app can reach the Bluetooth service.' }));
+    return;
+  }
+  const adapter = data.adapter || {};
+  const powerBox = el('input', { type: 'checkbox', id: 'bt-power', checked: !!adapter.powered });
+  powerBox.addEventListener('change', async () => {
+    try {
+      await api.post('/api/bluetooth/power', { on: powerBox.checked });
+      toast(powerBox.checked ? 'Bluetooth switched on' : 'Bluetooth switched off', 'info');
+      buildBluetoothPanel(panel);
+    } catch (error) {
+      toast(describeError(error), 'error', 7000);
+      powerBox.checked = !powerBox.checked;
+    }
+  });
+
+  const list = el('div', { class: 'stack' });
+  const devices = (data.devices || []).slice().sort((a, b) => Number(b.connected) - Number(a.connected));
+  if (!devices.length) {
+    list.append(el('p', { class: 'muted small', text: 'No headphones known yet. Switch them on, put them in pairing mode, then press "Find headphones".' }));
+  }
+  for (const device of devices) {
+    const name = device.alias || device.name || device.mac;
+    const state = device.connected ? 'connected' : device.paired ? 'paired' : 'not paired';
+    list.append(el('div', { class: 'bt-row' },
+      el('span', { class: 'bt-icon', text: BT_ICON[device.icon] || '🎧' }),
+      el('span', { class: 'bt-name' },
+        el('strong', { text: name }),
+        el('span', { class: 'muted small', text: ` ${device.mac} · ${state}` })),
+      el('span', { class: 'row gap' },
+        device.connected
+          ? el('button', { class: 'button small ghost', type: 'button', text: 'Disconnect', onclick: () => btAction('/api/bluetooth/disconnect', device.mac, panel) })
+          : device.paired
+            ? el('button', { class: 'button small', type: 'button', text: 'Connect', onclick: () => btAction('/api/bluetooth/connect', device.mac, panel) })
+            : el('button', { class: 'button small primary', type: 'button', text: 'Pair', onclick: () => btAction('/api/bluetooth/pair', device.mac, panel) }),
+        el('button', { class: 'button small ghost', type: 'button', title: 'Forget this device', text: '✕', onclick: () => forgetBluetooth(device, panel) }))));
+  }
+
+  const findButton = el('button', { class: 'button', type: 'button', text: 'Find headphones' });
+  findButton.addEventListener('click', async () => {
+    findButton.disabled = true;
+    findButton.textContent = 'Searching (12 s)…';
+    try {
+      const found = await api.post('/api/bluetooth/scan', { seconds: 12 });
+      toast(`${(found.devices || []).length} device(s) known to the Pi`, 'info');
+      buildBluetoothPanel(panel);
+    } catch (error) {
+      toast(describeError(error), 'error', 7000);
+      findButton.disabled = false;
+      findButton.textContent = 'Find headphones';
+    }
+  });
+
+  panel.append(
+    el('label', { class: 'check' }, powerBox, ' Bluetooth switched on'),
+    el('p', { class: 'muted small', text: 'Put the headphones in pairing mode, press "Find headphones", then "Pair". The box remembers them and connects on its own after a reboot.' }),
+    el('div', { class: 'row gap' }, findButton),
+    list);
+}
+
+async function btAction(path, mac, panel) {
+  toast('Talking to the headphones…', 'info');
+  try {
+    const result = await api.post(path, { mac });
+    if (result.steps) toast(`Pairing: ${result.steps.join(', ')}`, 'info');
+    else toast(result.connected ? 'Connected' : 'Disconnected', 'info');
+    buildBluetoothPanel(panel);
+  } catch (error) {
+    toast(describeError(error), 'error', 9000);
+  }
+}
+
+async function forgetBluetooth(device, panel) {
+  const name = device.alias || device.name || device.mac;
+  const ok = await confirmDialog('Forget this device?', `${name} will be removed from the box. You can pair it again at any time.`, 'Forget');
+  if (!ok) return;
+  try {
+    await api.post('/api/bluetooth/forget', { mac: device.mac });
+    toast('Device forgotten', 'info');
+    buildBluetoothPanel(panel);
+  } catch (error) {
+    toast(describeError(error), 'error', 7000);
+  }
 }
 
 async function applyAudio(form) {

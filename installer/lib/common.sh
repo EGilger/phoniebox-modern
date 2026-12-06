@@ -249,18 +249,30 @@ apt_install_missing() {
         || return 1
 }
 
+# Put the service user in the groups it needs to reach the hardware.
+# Run on every install, not only when the user is created: a re-run is how a
+# box that was installed before a package existed (spi, gpio, audio) gets fixed.
+add_user_groups() {
+    local user="$1"
+    # Audio playback needs the audio group; the reader needs spi/gpio.
+    for group in audio spi gpio i2c plugdev; do
+        getent group "$group" >/dev/null 2>&1 || continue
+        if id -nG "$user" 2>/dev/null | tr ' ' '\n' | grep -qx "$group"; then
+            continue
+        fi
+        usermod -aG "$group" "$user" && info "added $user to the $group group"
+    done
+    return 0
+}
+
 # Create a system user with a home directory, if it does not exist yet.
 ensure_user() {
     local user="$1" home="$2"
-    if id "$user" >/dev/null 2>&1; then
-        return 0
+    if ! id "$user" >/dev/null 2>&1; then
+        useradd --system --create-home --home-dir "$home" --shell /usr/sbin/nologin "$user" \
+            || return 1
     fi
-    useradd --system --create-home --home-dir "$home" --shell /usr/sbin/nologin "$user" \
-        || return 1
-    # Audio playback needs the audio group; the reader needs spi/gpio.
-    for group in audio spi gpio i2c plugdev; do
-        getent group "$group" >/dev/null 2>&1 && usermod -aG "$group" "$user"
-    done
+    add_user_groups "$user"
     return 0
 }
 

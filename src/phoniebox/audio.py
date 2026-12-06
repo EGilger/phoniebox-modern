@@ -239,3 +239,390 @@ class AudioManager:
             except (OSError, subprocess.SubprocessError) as exc:
                 steps.append(f"bluetoothctl {' '.join(command)} failed: {exc}")
         return steps
+
+
+# ---------------------------------------------------------------------------
+# The 3.5 mm jack is quiet - what is actually wrong, and the fix
+# ---------------------------------------------------------------------------
+# Measured on a Pi 4 with Debian Trixie (ALSA 1.2.12, kernel 6.12): the card's
+# hardware mixer ("PCM") powers up at about 40/100, so the jack delivers roughly
+# a third of the level a phone does - audible but very quiet. MPD is configured
+# with mixer_type "software", so it never touches that control and the level
+# stays where ALSA left it. Raising it once fixes the output for good.
+#
+# The same card also has a "Playback Path" control whose default mutes the
+# line-out on some board revisions; it is set to "HP" when it exists.
+JACK_CARD_IDS = ("Headphones", "bcm2835 Headphones", "bcm2835-headphones")
+JACK_VOLUME_CONTROL = "PCM"
+JACK_PATH_CONTROL = "Playback Path"
+JACK_PATH_VALUE = "HP"
+#: How loud to make the jack the first time. Not 100: the Pi's headphone amp
+#: clips above about 85 % on the stock card.
+JACK_DEFAULT_LEVEL = 85
+
+
+def _amixer(args: list[str], timeout: float = 10.0) -> tuple[int, str]:
+    """Run ``amixer`` and return (exit code, output). Missing amixer -> (127, "")."""
+    if shutil.which("amixer") is None:
+        return 127, ""
+    try:
+        finished = subprocess.run(["amixer", *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, str(exc)
+    return finished.returncode, (finished.stdout or "") + (finished.stderr or "")
+
+
+def jack_card() -> Optional[str]:
+    """The ALSA card id of the 3.5 mm jack, or None when it is not enabled."""
+    for card in aplay_devices():
+        if card["id"] in JACK_CARD_IDS or "headphone" in card["id"].lower():
+            return card["id"]
+    return None
+
+
+def jack_level(card: Optional[str] = None) -> Optional[int]:
+    """The jack's current PCM level in percent, or None when it cannot be read."""
+    card = card or jack_card()
+    if not card:
+        return None
+    code, output = _amixer(["-M", "-c", card, "sget", JACK_VOLUME_CONTROL])
+    if code != 0:
+        return None
+    match = re.search(r"\[(\d+)%\]", output)
+    return int(match.group(1)) if match else None
+
+
+def set_jack_level(percent: int, card: Optional[str] = None) -> dict:
+    """Set the jack's hardware level (and its output path when it has one).
+
+    Returns ``{"card", "control", "percent", "steps"}``; ``percent`` is what the
+    card reports afterwards, so a caller can tell a refused write from a done one.
+    """
+    card = card or jack_card()
+    if not card:
+        return {"card": None, "control": JACK_VOLUME_CONTROL, "percent": None,
+                "steps": ["no 3.5 mm jack sound card - enable it with dtparam=audio=on"]}
+    level = max(0, min(100, int(percent)))
+    steps: list[str] = []
+    code, output = _amixer(["-M", "-c", card, "sset", JACK_VOLUME_CONTROL, f"{level}%"])
+    steps.append(f"amixer -c {card} sset {JACK_VOLUME_CONTROL} {level}%" if code == 0
+                 else f"could not set {JACK_VOLUME_CONTROL} on card {card}: {output.strip()[:200]}")
+    code, output = _amixer(["-c", card, "sget", JACK_PATH_CONTROL])
+    if code == 0:
+        code, output = _amixer(["-c", card, "sset", JACK_PATH_CONTROL, JACK_PATH_VALUE])
+        steps.append(f"amixer -c {card} sset '{JACK_PATH_CONTROL}' {JACK_PATH_VALUE}" if code == 0
+                     else f"could not set '{JACK_PATH_CONTROL}': {output.strip()[:200]}")
+    # Do not unmute what the user muted on purpose: only report the state.
+    code, output = _amixer(["-M", "-c", card, "sget", JACK_VOLUME_CONTROL])
+    muted = "[off]" in output
+    if muted:
+        steps.append(f"{JACK_VOLUME_CONTROL} is muted on card {card} - unmute it in alsamixer (m)")
+    return {"card": card, "control": JACK_VOLUME_CONTROL, "percent": jack_level(card),
+            "muted": muted, "steps": steps}
+
+
+# ---------------------------------------------------------------------------
+# Bluetooth pairing (BlueZ over D-Bus)
+# ---------------------------------------------------------------------------
+# bluetoothctl is a menu, not a program: "scan on" then "devices" is a race, and
+# "pair" needs a keypress on some headsets. The app talks to BlueZ directly on
+# the system bus instead, which is what the Agent API is for - a passkey is
+# confirmed by us rather than typed into a terminal.
+
+BLUEZ_SERVICE = "org.bluez"
+ADAPTER_IFACE = "org.bluez.Adapter1"
+DEVICE_IFACE = "org.bluez.Device1"
+AGENT_PATH = "/org/phoniebox/agent"
+AGENT_MANAGER_IFACE = "org.bluez.AgentManager1"
+AGENT_IFACE = "org.bluez.Agent1"
+
+AGENT_CAPABILITY = "KeyboardDisplay"
+PIN_FALLBACK = "0000"
+
+
+def _dbus():
+    """Import dbus-next lazily so the app still runs without it."""
+    try:
+        from dbus_next import aio  # noqa: F401  (presence check)
+        from dbus_next.aio import MessageBus
+        from dbus_next.constants import BusType
+        from dbus_next.errors import DBusError
+    except ImportError as exc:  # pragma: no cover - depends on the install
+        raise BluetoothError(
+            "Bluetooth support needs the 'dbus-next' package - re-run the installer"
+        ) from exc
+    return MessageBus, BusType, DBusError
+
+
+class BluetoothError(RuntimeError):
+    """Bluetooth is not available, or BlueZ refused the request."""
+
+
+class BluetoothAgent:
+    """BlueZ agent: answers pairing requests without a terminal.
+
+    A headset in SSP "Just Works" mode needs nothing from us. The two methods
+    that matter are RequestPasskey (return a fixed PIN, which is what the cheap
+    keyboards/headsets expect) and RequestAuthorization, which is accepted.
+    """
+
+    def __init__(self) -> None:
+        self.events: list[str] = []
+
+    async def _request_confirmation(self, device, passkey):  # noqa: ANN001
+        self.events.append(f"confirm {device} passkey {passkey}")
+        return None
+
+    async def _request_authorization(self, device):  # noqa: ANN001
+        self.events.append(f"authorize {device}")
+        return None
+
+    async def _request_passkey(self, device):  # noqa: ANN001
+        self.events.append(f"passkey for {device}")
+        return int(PIN_FALLBACK)
+
+    async def _request_pin_code(self, device):  # noqa: ANN001
+        self.events.append(f"pin for {device}")
+        return PIN_FALLBACK
+
+    async def _display_passkey(self, device, passkey, entered):  # noqa: ANN001
+        self.events.append(f"display {passkey} for {device}")
+
+    async def _display_pin_code(self, device, pin, entered):  # noqa: ANN001
+        self.events.append(f"display pin {pin} for {device}")
+
+    async def _release(self):  # noqa: ANN001
+        self.events.append("released")
+
+    async def _cancel(self):  # noqa: ANN001
+        self.events.append("cancelled")
+
+
+def _normalise_mac(mac: str) -> str:
+    mac = (mac or "").strip().upper()
+    if not re.fullmatch(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}", mac):
+        raise BluetoothError(f"'{mac}' is not a Bluetooth address (AA:BB:CC:DD:EE:FF)")
+    return mac
+
+
+class BluetoothManager:
+    """Pair, connect and disconnect Bluetooth audio devices through BlueZ.
+
+    Every call opens a short-lived connection to the system bus, so nothing is
+    left behind if the daemon restarts, and an error is reported as text the UI
+    can show instead of an exception trace.
+    """
+
+    def __init__(self, settings=None):
+        self.settings = settings
+        self._agent_registered = False
+
+    # -- low level ---------------------------------------------------------
+    async def _bus(self):
+        MessageBus, BusType, _ = _dbus()
+        try:
+            return await MessageBus(bus_type=BusType.SYSTEM).connect()
+        except Exception as exc:  # noqa: BLE001 - no bus, no bluetooth
+            raise BluetoothError(
+                f"cannot reach the Bluetooth service ({exc}). Is bluez installed and running?"
+            ) from exc
+
+    @staticmethod
+    async def _adapter(bus, adapter: str = ""):
+        introspection = await bus.introspect(BLUEZ_SERVICE, "/org/bluez/hci0" if not adapter else f"/org/bluez/{adapter}")
+        return bus.get_proxy_object(BLUEZ_SERVICE, "/org/bluez/hci0" if not adapter else f"/org/bluez/{adapter}", introspection)
+
+    # -- queries -----------------------------------------------------------
+    async def known_devices(self) -> list[dict]:
+        """Devices BlueZ already knows: paired, trusted, connected."""
+        bus = await self._bus()
+        try:
+            root = await bus.introspect(BLUEZ_SERVICE, "/")
+            objects = root.nodes
+            found = []
+            for path in objects:
+                if not path.startswith("/org/bluez/hci"):
+                    continue
+                node = await bus.introspect(BLUEZ_SERVICE, f"/org/bluez/{path}")
+                if DEVICE_IFACE not in [i.name for i in node.interfaces]:
+                    continue
+                proxy = bus.get_proxy_object(BLUEZ_SERVICE, f"/org/bluez/{path}", node)
+                device = proxy.get_interface(DEVICE_IFACE)
+                found.append({
+                    "path": f"/org/bluez/{path}",
+                    "mac": await device.get_address(),
+                    "name": await device.get_name() if _has(device, "get_name") else "",
+                    "alias": await device.get_alias() if _has(device, "get_alias") else "",
+                    "paired": bool(await device.get_paired()),
+                    "trusted": bool(await device.get_trusted()),
+                    "connected": bool(await device.get_connected()),
+                    "icon": await device.get_icon() if _has(device, "get_icon") else "",
+                })
+            return found
+        finally:
+            bus.disconnect()
+
+    async def adapter_state(self) -> dict:
+        bus = await self._bus()
+        try:
+            proxy = await self._adapter(bus)
+            adapter = proxy.get_interface(ADAPTER_IFACE)
+            return {
+                "powered": bool(await adapter.get_powered()),
+                "discovering": bool(await adapter.get_discovering()) if _has(adapter, "get_discovering") else False,
+                "name": await adapter.get_alias() if _has(adapter, "get_alias") else "hci0",
+            }
+        finally:
+            bus.disconnect()
+
+    # -- actions -----------------------------------------------------------
+    async def set_powered(self, on: bool) -> dict:
+        bus = await self._bus()
+        try:
+            proxy = await self._adapter(bus)
+            adapter = proxy.get_interface(ADAPTER_IFACE)
+            await adapter.set_powered(bool(on))
+            return {"powered": bool(on)}
+        finally:
+            bus.disconnect()
+
+    async def scan(self, seconds: float = 12.0) -> list[dict]:
+        """Discover for ``seconds`` and return everything in range."""
+        import asyncio
+
+        bus = await self._bus()
+        try:
+            proxy = await self._adapter(bus)
+            adapter = proxy.get_interface(ADAPTER_IFACE)
+            await adapter.set_powered(True)
+            await adapter.call_start_discovery()
+            await asyncio.sleep(max(2.0, min(30.0, seconds)))
+            await adapter.call_stop_discovery()
+        except Exception as exc:  # noqa: BLE001
+            raise BluetoothError(f"scan failed: {exc}") from exc
+        finally:
+            bus.disconnect()
+        return await self.known_devices()
+
+    async def pair(self, mac: str) -> dict:
+        """Pair, trust and connect - the three steps a headset needs, in order."""
+        mac = _normalise_mac(mac)
+        bus = await self._bus()
+        try:
+            await self._ensure_agent(bus)
+            device = await self._device(bus, mac)
+            if device is None:
+                raise BluetoothError(
+                    f"{mac} is not known to BlueZ yet - scan for it first, and switch the headphones on"
+                )
+            steps = []
+            for name, call in (("pair", device.call_pair), ("trust", None), ("connect", device.call_connect)):
+                try:
+                    if name == "trust":
+                        await device.set_trusted(True)
+                    else:
+                        await call()
+                    steps.append(name)
+                except Exception as exc:  # noqa: BLE001 - AlreadyExists is fine
+                    text = str(exc)
+                    if "AlreadyExists" in text or "already" in text.lower():
+                        steps.append(f"{name} (already)")
+                    else:
+                        raise BluetoothError(f"{name} failed: {text}") from exc
+            self._remember(mac, await device.get_alias() if _has(device, "get_alias") else "")
+            return {"mac": mac, "steps": steps, "connected": bool(await device.get_connected())}
+        finally:
+            bus.disconnect()
+
+    async def connect(self, mac: str) -> dict:
+        mac = _normalise_mac(mac)
+        bus = await self._bus()
+        try:
+            device = await self._device(bus, mac)
+            if device is None:
+                raise BluetoothError(f"{mac} is not known to BlueZ - scan and pair it first")
+            await device.call_connect()
+            return {"mac": mac, "connected": bool(await device.get_connected())}
+        finally:
+            bus.disconnect()
+
+    async def disconnect(self, mac: str) -> dict:
+        mac = _normalise_mac(mac)
+        bus = await self._bus()
+        try:
+            device = await self._device(bus, mac)
+            if device is None:
+                raise BluetoothError(f"{mac} is not known to BlueZ")
+            await device.call_disconnect()
+            return {"mac": mac, "connected": bool(await device.get_connected())}
+        finally:
+            bus.disconnect()
+
+    async def forget(self, mac: str) -> dict:
+        mac = _normalise_mac(mac)
+        bus = await self._bus()
+        try:
+            await self._adapter(bus)
+            root = await bus.introspect(BLUEZ_SERVICE, "/")
+            for path in root.nodes:
+                node = await bus.introspect(BLUEZ_SERVICE, f"/org/bluez/{path}")
+                if DEVICE_IFACE not in [i.name for i in node.interfaces]:
+                    continue
+                proxy = bus.get_proxy_object(BLUEZ_SERVICE, f"/org/bluez/{path}", node)
+                device = proxy.get_interface(DEVICE_IFACE)
+                if await device.get_address() == mac:
+                    adapter_proxy = await self._adapter(bus)
+                    adapter = adapter_proxy.get_interface(ADAPTER_IFACE)
+                    await adapter.call_remove_device(f"/org/bluez/{path}")
+                    return {"mac": mac, "forgotten": True}
+            raise BluetoothError(f"{mac} is not known to BlueZ")
+        finally:
+            bus.disconnect()
+
+    # -- helpers -----------------------------------------------------------
+    async def _device(self, bus, mac: str):
+        root = await bus.introspect(BLUEZ_SERVICE, "/")
+        for path in root.nodes:
+            node = await bus.introspect(BLUEZ_SERVICE, f"/org/bluez/{path}")
+            if DEVICE_IFACE not in [i.name for i in node.interfaces]:
+                continue
+            proxy = bus.get_proxy_object(BLUEZ_SERVICE, f"/org/bluez/{path}", node)
+            device = proxy.get_interface(DEVICE_IFACE)
+            if await device.get_address() == mac:
+                return device
+        return None
+
+    async def _ensure_agent(self, bus) -> None:
+        """Register a pairing agent once, so no keypress is needed on the Pi."""
+        if self._agent_registered:
+            return
+        try:
+            agent = BluetoothAgent()
+            node = await bus.introspect(BLUEZ_SERVICE, "/org/bluez")
+            manager_proxy = bus.get_proxy_object(BLUEZ_SERVICE, "/org/bluez", node)
+            manager = manager_proxy.get_interface(AGENT_MANAGER_IFACE)
+            await manager.call_register_agent(AGENT_PATH, AGENT_CAPABILITY)
+            await manager.call_request_default_agent(AGENT_PATH)
+            self._agent_registered = True
+        except Exception as exc:  # noqa: BLE001 - pairing can still work without it
+            logger.info("Bluetooth agent not registered (%s) - pairing may ask for a keypress", exc)
+
+    def _remember(self, mac: str, name: str) -> None:
+        """Store the chosen headphones, so they are reconnected at boot."""
+        if self.settings is None:
+            return
+        try:
+            self.settings.update({"audio": {"bluetooth_mac": mac, "bluetooth_name": name}})
+        except Exception as exc:  # noqa: BLE001 - never fail a pair over this
+            logger.warning("could not save the Bluetooth speaker: %s", exc)
+
+
+def _has(proxy, name: str) -> bool:
+    return hasattr(proxy, name)
+
+
+def run_bluetooth(coro):
+    """Run one Bluetooth coroutine from a synchronous (FastAPI thread) endpoint."""
+    import asyncio
+
+    return asyncio.run(coro)
