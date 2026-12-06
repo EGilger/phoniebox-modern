@@ -191,14 +191,10 @@ const VIEWS = {
   wifi: { title: 'Wi-Fi', parent: true, render: renderWifi },
   diagnostics: { title: 'Diagnostics', parent: true, render: renderDiagnostics },
   backup: { title: 'Backup & restore', parent: true, render: renderBackup },
-  test: { title: 'Test mode', parent: true, render: renderTest },
 };
 
 function navigate(view) {
   if (!VIEWS[view]) view = 'kid';
-  if (VIEWS[view].parent && !state.adminUnlocked) {
-    view = 'login';
-  }
   state.view = view;
   if (location.hash.slice(1) !== view) {
     history.replaceState(null, '', `#${view}`);
@@ -214,15 +210,18 @@ function render() {
   $$('.navlink', nav).forEach((link) => {
     link.classList.toggle('active', link.dataset.view === state.view);
   });
-  $('#header-title').textContent = state.view === 'login' ? 'Parent area' : (VIEWS[state.view]?.title || 'Phoniebox');
+  $('#header-title').textContent = VIEWS[state.view]?.title || 'Phoniebox';
   $('#header-sub').textContent = state.info ? (state.info.box_name || '') : '';
 
-  let view = state.view;
-  if (view !== 'login' && VIEWS[view]?.parent && !state.adminUnlocked) view = 'login';
-  if (view === 'login') {
-    renderLogin(main);
-    return;
-  }
+  // One discreet gear on the music page opens the parent screens; from there
+  // the bar at the bottom stays, so getting back to the music is one tap.
+  const gear = $('#gear');
+  if (gear) gear.hidden = state.view !== 'kid';
+  const parentNav = !!VIEWS[state.view]?.parent;
+  if (nav) nav.hidden = !parentNav;
+  document.body.classList.toggle('parent-nav', parentNav);
+
+  const view = state.view;
   try {
     VIEWS[view].render(main);
   } catch (error) {
@@ -257,8 +256,7 @@ async function refreshCore() {
     if (!state.online) {
       state.online = true;
       setBanner(false);
-      if (state.view === 'login' && state.adminUnlocked) navigate('library');
-      else render();
+      render();
     } else {
       updateLive();
     }
@@ -428,50 +426,9 @@ function renderKid(main) {
     }),
     el('span', { id: 'kid-volume-value', class: 'mono', text: String(Math.min(Number(player.player?.volume ?? 40), volumeMax)) }));
 
-  const modeChoices = el('div', { class: 'choice-group', role: 'group', 'aria-label': 'How a card behaves' },
-    choice('Hold the card on the box', 'Pauses when you lift it, continues when you put it back',
-      playback.default_mode === 'hold' || playback.default_mode === 'hold_restart',
-      allowed.allow_mode_toggle !== false,
-      (on) => kidPatch({ default_mode: on ? 'hold' : 'swipe' })),
-    choice('Just tap', 'Starts the music and keeps playing after you take the card away',
-      !(playback.default_mode === 'hold' || playback.default_mode === 'hold_restart'),
-      allowed.allow_mode_toggle !== false,
-      (on) => { if (on) kidPatch({ default_mode: 'swipe' }); }));
-
-  const resumeChoices = el('div', { class: 'choice-group', role: 'group', 'aria-label': 'Where to start' },
-    choice('Continue where I stopped', 'Audiobooks and stories pick up at the same place',
-      playback.default_resume === 'resume',
-      allowed.allow_resume_toggle !== false,
-      (on) => { if (on) kidPatch({ default_resume: 'resume' }); }),
-    choice('Start from the beginning', 'Every card starts at the first track',
-      playback.default_resume !== 'resume',
-      allowed.allow_resume_toggle !== false,
-      (on) => { if (on) kidPatch({ default_resume: 'restart' }); }));
-
-  main.append(
-    status,
-    controls,
-    modeRow,
-    volumeRow,
-    el('div', { class: 'card' },
-      el('h2', { text: 'Cards' }),
-      modeChoices,
-      el('h2', { class: 'spaced', text: 'Where to start' }),
-      resumeChoices),
-    el('div', { class: 'row gap' },
-      el('a', { class: 'button ghost', href: '#login', text: 'Parent area' })));
-}
-
-function choice(label, hint, active, enabled, onToggle) {
-  return el('button', {
-    class: `choice ${active ? 'active' : ''}`,
-    type: 'button',
-    'aria-pressed': active ? 'true' : 'false',
-    disabled: !enabled,
-    onclick: () => onToggle(true),
-  },
-  el('span', { class: 'choice-label', text: label }),
-  el('span', { class: 'choice-hint', text: enabled ? hint : 'Locked by the parent' }));
+  // The music page is the child's page: what is playing, the transport buttons
+  // and the volume. Card behaviour and everything else lives behind the gear.
+  main.append(status, controls, modeRow, volumeRow);
 }
 
 function updateKidLive() {
@@ -527,15 +484,6 @@ function scheduleVolume(value) {
   }, 180);
 }
 
-async function kidPatch(patch) {
-  try {
-    state.kid = await api.patch('/api/kid/playback', patch);
-    render();
-  } catch (error) {
-    toast(describeError(error), 'error');
-  }
-}
-
 async function playerAction(path, body = {}) {
   try {
     state.player = await api.post(path, body || {});
@@ -547,13 +495,31 @@ async function playerAction(path, body = {}) {
 
 // -------------------------------------------------------------- parent login
 
+/** The gear: straight to the parent screens, or the PIN first if there is one. */
+async function openParentScreens() {
+  try {
+    if (!state.info) await refreshCore();
+    if (state.info && !state.info.pin_required) {
+      navigate('library');
+      return;
+    }
+    if (state.adminUnlocked) {
+      navigate('library');
+      return;
+    }
+    navigate('login');
+  } catch (error) {
+    toast(describeError(error), 'error');
+  }
+}
+
 function renderLogin(main) {
   const needsPin = state.info ? state.info.pin_required : true;
   const form = el('form', { class: 'card stack', onsubmit: (event) => { event.preventDefault(); submitPin(); } },
     el('h2', { text: needsPin ? 'Enter the parent PIN' : 'Create a parent PIN' }),
     el('p', { class: 'muted', text: needsPin
-      ? 'The parent area holds the library, cards and system settings.'
-      : 'Choose a 4 to 8 digit PIN. It protects the parent area; a child can still swipe cards.' }),
+      ? 'The parent screens hold the music library, the cards and the system settings.'
+      : 'Choose a 4 to 8 digit PIN. Without it the gear opens the parent screens straight away.' }),
     el('input', {
       id: 'pin-input', type: 'password', inputmode: 'numeric', pattern: '[0-9]*',
       autocomplete: 'off', maxlength: '8', 'aria-label': 'Parent PIN', class: 'pin-input', required: true,
@@ -1246,7 +1212,7 @@ async function addCardDialog(presetUid = '') {
     else if (kind === 'playlist') target = playlistSelect.value || '';
     else target = urlInput.value.trim();
     if (!uid) {
-      uidHint.textContent = 'A card ID is needed. Swipe the card, or type the ID from Test mode.';
+      uidHint.textContent = 'A card ID is needed. Swipe the card on the box, then press Scan.';
       uidInput.focus();
       return;
     }
@@ -2075,57 +2041,6 @@ async function restore(input, dryRun) {
   }
 }
 
-// --------------------------------------------------------------- test mode
-
-function renderTest(main) {
-  const input = el('input', { class: 'text-input mono', id: 'test-uid', placeholder: 'A1B2C3D4', 'aria-label': 'Card ID' });
-  const hold = el('input', { type: 'checkbox', id: 'test-hold' });
-  const out = el('pre', { class: 'log', id: 'test-output', text: 'Nothing tested yet.' });
-  main.replaceChildren(
-    el('div', { class: 'card stack' },
-      el('h2', { text: 'Test mode' }),
-      el('p', { class: 'muted', text: 'Pretend a card was swiped, exactly as the reader would report it. Works without hardware.' }),
-      labeled('Card ID', input),
-      el('label', { class: 'check', for: 'test-hold' }, hold, ' Keep the card on the reader (hold mode)'),
-      el('div', { class: 'row wrap gap' },
-        el('button', { class: 'button primary', text: 'Scan this card', onclick: () => testScan(input.value, hold.checked, out) }),
-        el('button', { class: 'button', text: 'Remove card', onclick: () => testRemove(out) }),
-        el('button', { class: 'button ghost', text: 'Player status', onclick: () => showPlayer(out) })),
-      out));
-}
-
-async function testScan(uid, isHold, out) {
-  try {
-    const result = await api.post('/api/test/card', { uid: uid.trim(), hold: isHold });
-    out.textContent = JSON.stringify(result, null, 2);
-    state.player = await api.get('/api/player');
-    updateLive();
-  } catch (error) {
-    out.textContent = describeError(error);
-    toast(describeError(error), 'error');
-  }
-}
-
-async function testRemove(out) {
-  try {
-    const result = await api.post('/api/test/remove', {});
-    out.textContent = JSON.stringify(result, null, 2);
-    state.player = await api.get('/api/player');
-    updateLive();
-  } catch (error) {
-    out.textContent = describeError(error);
-    toast(describeError(error), 'error');
-  }
-}
-
-async function showPlayer(out) {
-  try {
-    out.textContent = JSON.stringify(await api.get('/api/player'), null, 2);
-  } catch (error) {
-    out.textContent = describeError(error);
-  }
-}
-
 // --------------------------------------------------------------------- boot
 
 function button(label, ariaLabel, onclick, className = '', id) {
@@ -2133,14 +2048,20 @@ function button(label, ariaLabel, onclick, className = '', id) {
 }
 
 function buildShell() {
+  $('#gear')?.addEventListener('click', openParentScreens);
   const nav = $('#nav');
+  // The music page is where a child lives; every other screen is reached from
+  // the gear on that page.
   const items = [
-    ['kid', '🎵', 'Music'],
+    ['kid', '🎵', 'Back to the music'],
     ['library', '📚', 'Library'],
     ['cards', '💳', 'Cards'],
     ['settings', '⚙️', 'Settings'],
     ['audio', '🔊', 'Audio'],
-    ['test', '🧪', 'Test'],
+    ['timers', '⏱', 'Timers'],
+    ['wifi', '📶', 'Wi-Fi'],
+    ['diagnostics', '🩺', 'Diagnostics'],
+    ['backup', '💾', 'Backup'],
   ];
   nav.replaceChildren(...items.map(([view, icon, label]) => el('a', {
     class: 'navlink', href: `#${view}`, dataset: { view },

@@ -16,6 +16,8 @@
       <div class="sub" id="header-sub"></div>
     </div>
     <span class="chip" id="conn">…</span>
+    <!-- Discreet way into the parent screens: one small gear, music page only. -->
+    <button class="gear" id="gear" type="button" aria-label="Parent settings" hidden>⚙</button>
   </header>
 
   <div id="banner" hidden>Cannot reach the box — retrying…</div>
@@ -27,7 +29,8 @@
     </div>
   </main>
 
-  <nav class="tabbar" id="nav" aria-label="Main"></nav>
+  <!-- Parent screens. Hidden until the gear is pressed (or a parent screen is open). -->
+  <nav class="tabbar" id="nav" aria-label="Parent screens" hidden></nav>
   <div id="toasts" aria-live="polite" aria-atomic="false"></div>
 
   <script src="app.js"></script>

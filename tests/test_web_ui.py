@@ -178,3 +178,36 @@ def test_diagnostics_shape_the_ui_reads(client):
     data = client.get("/api/diagnostics").json()
     for key in ("os", "architecture", "spi", "reader", "audio", "services", "logs", "disk"):
         assert key in data, key
+
+
+# ---------------------------------------------------------------------------
+# The music page is the child's page
+# ---------------------------------------------------------------------------
+def test_the_music_page_has_no_way_into_the_parent_screens_but_the_gear():
+    """One discreet gear - not a tab bar and not a 'Parent area' button."""
+    source = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    index = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'id="gear"' in index, "the gear button is gone from index.html"
+    assert "$('#gear')?.addEventListener('click', openParentScreens)" in source
+    assert "gear.hidden = state.view !== 'kid'" in source
+    # The tab bar is hidden unless a parent screen is open.
+    assert 'id="nav"' in index and "hidden" in index.split('id="nav"')[1][:40]
+    assert "nav.hidden = !parentNav" in source
+    # The card-behaviour choices moved to Settings.
+    assert "How a card behaves" not in source
+    assert "href: '#login', text:" not in source
+
+
+def test_test_mode_is_gone():
+    """The test screen was a debugging aid; the box is working and it is removed."""
+    source = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    assert "renderTest" not in source
+    assert "/api/test/card" not in source
+    assert "'Test mode'" not in source
+
+
+def test_card_behaviour_lives_in_settings():
+    source = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    assert "selectNamed('default_mode'" in source
+    assert "selectNamed('default_resume'" in source
+    assert "selectNamed('default_second_swipe'" in source

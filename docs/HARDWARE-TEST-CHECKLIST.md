@@ -48,7 +48,7 @@ module and can damage the Pi.
 |---|---|---|---|
 | 1.1 | SPI is enabled and usable | `bash hardware-tests/spi-check.sh` | ☐ |
 | 1.2 | The chip answers | `sudo bash hardware-tests/rc522-version.sh` → PASS with 0x91 or 0x92 | ☐ |
-| 1.3 | *(by hand)* A MIFARE/NTAG card is read | Web UI → Test mode → put the card on the reader, read the UID, then **Scan this card** | ☐ |
+| 1.3 | *(by hand)* A MIFARE/NTAG card is read | Web UI → gear → Diagnostics → *Card reader* → put the card on the reader; *Cards seen since start* goes up and *Last frame* says `answered` | ☐ |
 | 1.4 | The UID matches the card | Compare with the number printed on the card or read by a phone app | ☐ |
 | 1.5 | A FeliCa card (Suica) is **not** read | Put a Suica on the reader — nothing appears. This is expected and documented | ☐ |
 | 1.6 | *(by hand)* Reading range | The card works at 1–2 cm, not only when touching | ☐ |
@@ -114,7 +114,7 @@ Test the output you actually chose; the others can stay unticked.
 | 6.1 | `http://phoniebox.local:8080` resolves | Open it on the phone | ☐ |
 | 6.2 | *(by hand)* Kid screen is usable with one hand | Big buttons, nothing cut off, no horizontal scrolling | ☐ |
 | 6.3 | *(by hand)* Dark mode | Switch the phone to dark mode — the page follows | ☐ |
-| 6.4 | The parent PIN protects the parent area | Set a PIN, open the parent area in a private window — it asks for the PIN | ☐ |
+| 6.4 | The parent PIN protects the parent screens | Set a PIN, tap the gear in a private window — it asks for the PIN | ☐ |
 | 6.5 | A wrong PIN is refused in plain language | Enter 0000 — "wrong PIN" (or "The parent PIN is needed for this") | ☐ |
 | 6.6 | The live updates work | Open the UI twice; swipe a card — both screens update | ☐ |
 | 6.7 | An unreachable box shows the banner | Stop the service: `sudo systemctl stop phoniebox-web` — the banner appears | ☐ |

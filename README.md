@@ -31,8 +31,10 @@ own protocol, a FastAPI service, and a phone-first web UI.
   (MAX98357A) or a Bluetooth speaker.
 - **Library** with upload from a phone or PC (several files, drag and drop),
   folders, rename, move, delete, and an automatic MPD rescan.
-- **Kid mode**: a big-button screen with only the controls a child needs.
-- **Test mode**: type a card ID and see what the box would do — no reader needed.
+- **Kid mode**: the music page is the child's page - big buttons, the volume
+  slider and nothing else. A discreet gear in the corner opens the parent
+  screens (with the parent PIN, if one is set); the bar at the bottom leads
+  back to the music.
 - **Diagnostics**: OS, architecture mismatch, SPI, reader, audio, services, logs.
 - **Backup and restore** of settings, cards and resume positions.
 
