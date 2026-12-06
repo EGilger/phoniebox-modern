@@ -143,6 +143,17 @@ class RecordingGpio:
         pass
 
 
+def test_the_configured_gain_is_applied_at_startup():
+    """antenna_gain in settings.yaml used to be ignored: the receiver stayed
+    at its power-on gain, which is too weak for a card 2 mm from the coil."""
+    import inspect
+
+    from phoniebox import readers
+
+    source = inspect.getsource(readers.Rc522Reader._init_chip)
+    assert "_set_gain(self.antenna_gain)" in source
+
+
 def test_hard_reset_pulls_the_line_low_then_high(monkeypatch):
     from phoniebox import readers
 

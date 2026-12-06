@@ -85,8 +85,87 @@ try:
     print(f"RESET:{gpio_note}")
     # VersionReg (0x37): a read frame is (reg << 1) | 0x80 = 0xEE, then 0x00.
     values = [spi.xfer2([0xEE, 0x00])[1] for _ in range(5)]
+
+    def write(reg, value):
+        spi.xfer2([(reg << 1) & 0x7E, value & 0xFF])
+
+    def read(reg):
+        return spi.xfer2([((reg << 1) & 0x7E) | 0x80, 0])[1]
+
+    def set_bits(reg, mask):
+        write(reg, read(reg) | mask)
+
+    def clear_bits(reg, mask):
+        write(reg, read(reg) & (~mask & 0xFF))
+
+    # Minimal bring-up, in the datasheet order, so a card can be tried right
+    # here without the app: soft reset, timer, mode, antenna on.
+    write(0x01, 0x0F)                      # CommandReg = SoftReset
+    for _ in range(50):
+        time.sleep(0.002)
+        if not read(0x01) & 0x10:
+            break
+    write(0x2A, 0x8D)                      # TModeReg: auto-start, stop at frame end
+    write(0x2B, 0x3E)                      # TPrescalerReg
+    write(0x2C, 30)                        # TReloadReg low
+    write(0x15, 0x40)                      # TxASKReg: 100 % ASK
+    write(0x11, 0x3D)                      # ModeReg: CRC preset 0x6363
+    set_bits(0x14, 0x03)                   # TxControlReg: antenna on
+    time.sleep(0.05)
+    antenna = "on" if read(0x14) & 0x03 else "OFF (the coil is dead: check 3.3 V and the RST line)"
+
+    # Hold a card on the reader and wait up to 8 s for REQA to be answered.
+    found = ""
+    for _ in range(160):
+        write(0x02, 0x31)                  # ComIEnReg: RxIRq + IdleIRq + TimerIRq
+        write(0x04, 0x7F)                  # clear the interrupt flags
+        set_bits(0x0A, 0x80)               # FlushBuffer
+        write(0x01, 0x00)                  # Idle
+        write(0x0D, 0x07)                  # BitFramingReg: 7-bit short frame
+        write(0x09, 0x26)                  # FIFO: REQA
+        write(0x01, 0x0C)                  # TTransceive
+        set_bits(0x0D, 0x80)               # StartSend
+        set_bits(0x2A, 0x80)               # timer start
+        irq = 0
+        for _ in range(200):
+            irq = read(0x04)
+            if irq & 0x31:
+                break
+            time.sleep(0.001)
+        clear_bits(0x0D, 0x80)
+        clear_bits(0x2A, 0x80)
+        if irq & 0x20 and not read(0x06) & 0x1B:
+            found = "yes"
+            break
+        time.sleep(0.05)
+    if found:
+        # Anticollision: ask for the UID and print it.
+        write(0x0E, 0x80)                  # CollReg: values after collision
+        write(0x0D, 0x00)
+        set_bits(0x0A, 0x80)
+        write(0x01, 0x00)
+        write(0x09, 0x93)
+        write(0x09, 0x20)
+        write(0x01, 0x0C)
+        set_bits(0x0D, 0x80)
+        set_bits(0x2A, 0x80)
+        for _ in range(200):
+            irq = read(0x04)
+            if irq & 0x31:
+                break
+            time.sleep(0.001)
+        clear_bits(0x0D, 0x80)
+        clear_bits(0x2A, 0x80)
+        length = read(0x0A) & 0x7F
+        data = [read(0x09) for _ in range(length)]
+        if len(data) == 5 and data[0] ^ data[1] ^ data[2] ^ data[3] == data[4]:
+            found = "uid:" + "".join(f"{b:02X}" for b in data[:4])
+        else:
+            found = "uid:unreadable"
 finally:
     spi.close()
+print("ANTENNA:" + antenna)
+print("CARD:" + found)
 print("VALUES:" + ",".join(f"0x{v:02X}" for v in values))
 PY
 )
@@ -99,6 +178,8 @@ case "$RESULT" in
         ;;
     VALUES:*)
         printf '%s\n' "$RESULT" | sed -n 's/^RESET:/     reset: /p'
+        printf '%s\n' "$RESULT" | sed -n 's/^ANTENNA:/     antenna: /p'
+        card=$(printf '%s\n' "$RESULT" | sed -n 's/^CARD://p')
         values=$(printf '%s\n' "$RESULT" | sed -n 's/^VALUES://p')
         echo "     five reads: $values"
         first="${values%%,*}"
@@ -106,6 +187,20 @@ case "$RESULT" in
             pass "VersionReg $first - the RC522 answers"
             case "$values" in
                 *0x00*|*0xFF*) hint "some reads were unstable - check the wire lengths and solder joints" ;;
+            esac
+            case "$card" in
+                uid:*)
+                    pass "a card answered: UID ${card#uid:}"
+                    echo
+                    echo "Next: open the web UI, Test mode, and scan that card. If the app still"
+                    echo "      sees nothing while this script does, the app is not running this"
+                    echo "      version: restart it (sudo systemctl restart phoniebox-web)."
+                    ;;
+                *)
+                    hint "no card answered within 8 s: hold a MIFARE/NTAG card flat on the"
+                    hint "coil (1-2 mm, not through a wallet), and check the antenna line above"
+                    hint "a Suica/FeliCa card is never read by an RC522 - use a MIFARE card"
+                    ;;
             esac
             echo
             echo "Next: open the web UI, Test mode, and scan a card. A MIFARE or NTAG card"

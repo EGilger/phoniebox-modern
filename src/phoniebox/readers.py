@@ -191,6 +191,11 @@ class Rc522Reader:
         self._present_uid: Optional[str] = None
         self._last_seen_at: float = 0.0
         self._reported: Optional[str] = None
+        #: Why the last frame did not come back ("no answer: timeout", ...).
+        self.last_frame_error: Optional[str] = None
+        self._last_frame_error_logged: Optional[str] = None
+        #: How many times a card has answered since the reader opened.
+        self.scans_seen = 0
 
     # -- lifecycle ---------------------------------------------------------
     def open(self) -> None:
@@ -275,6 +280,7 @@ class Rc522Reader:
         self._write(REG_T_RELOAD, 30)
         self._write(REG_TX_ASK, 0x40)
         self._write(REG_MODE, 0x3D)            # CRC preset 0x6363
+        self._set_gain(self.antenna_gain)      # RF receiver gain, as configured
         self._antenna_on()
 
     def _antenna_on(self) -> None:
@@ -284,41 +290,82 @@ class Rc522Reader:
     def antenna_off(self) -> None:
         self._clear_bits(REG_TX_CONTROL, 0x03)
 
+    def _antenna_is_on(self) -> bool:
+        if self._spi is None:
+            return False
+        try:
+            return bool(self._read(REG_TX_CONTROL) & 0x03)
+        except Exception:  # noqa: BLE001 - status must never raise
+            return False
+
     def _set_gain(self, gain: int) -> None:
         gain = max(0, min(7, int(gain)))
         self._write(REG_RF_CFG, (self._read(REG_RF_CFG) & 0x8F) | (gain << 4))
 
     def _transceive(self, data: list[int], wait_irq: int = 0x30) -> tuple[int, list[int]]:
+        """Send a frame and collect the answer.
+
+        The order is the one the MFRC522 datasheet prescribes (section 10.3,
+        "MFRC522 as PCD"); getting it wrong is why a chip that answers the
+        version register can still never see a card:
+
+        * StartSend (BitFramingReg 0x80) must be set *before* the TTransceive
+          command, not after. Set afterwards, the transceiver runs with the
+          bit already back at 0 and the command is over before it started.
+        * CommandReg = Idle, the frame into the FIFO, then TTransceive.
+        * The 32-bit timer is started with TModeReg (TaAuto) and stopped with
+          TModeReg (TaAutoRestart cleared) - that is what ends the receive,
+          because ComIrq has no timer interrupt bit.
+        """
         self._write(REG_COM_IEN, wait_irq | 0x01)
-        self._write(REG_COM_IRQ, 0x7F)
-        self._write(REG_FIFO_LEVEL, 0x80 | len(data))
+        self._write(REG_COM_IRQ, 0x7F)              # clear all interrupt flags
+        self._set_bits(REG_FIFO_LEVEL, 0x80)        # FlushBuffer
         self._write(REG_COMMAND, PCD_IDLE)
         for byte in data:
             self._write(REG_FIFO_DATA, byte)
         self._write(REG_COMMAND, PCD_TRANSCEIVE)
-        self._set_bits(REG_BIT_FRAMING, 0x80)
+        self._set_bits(REG_BIT_FRAMING, 0x80)       # StartSend: start the transmission
+        # Start the timer: 3390 * 2 * (1/13.56 MHz) ~= 0.5 ms per tick, 30 ticks
+        # ~= 15 ms per frame. A card answers within 5 ms.
+        self._write(REG_T_MODE, 0x80 | (self._read(REG_T_MODE) & 0x7F))
         deadline = time.monotonic() + 0.2
         irq = 0
+        timed_out = False
         while time.monotonic() < deadline:
             irq = self._read(REG_COM_IRQ)
-            if irq & 0x30 or irq & 0x01:
+            if irq & 0x01:                          # TimerIRq: the frame is over
+                timed_out = True
                 break
-        self._clear_bits(REG_BIT_FRAMING, 0x80)
+            if irq & wait_irq:                      # RxIRq + IdleIRq
+                break
+        self._clear_bits(REG_BIT_FRAMING, 0x80)     # StartSend back to 0
+        self._write(REG_T_MODE, self._read(REG_T_MODE) & 0x7F)   # stop the timer
+
         if not (irq & wait_irq):
+            self._note_frame("no answer", "timeout" if timed_out else "no interrupt")
             return 0, []
         error = self._read(REG_ERROR)
-        if error & 0x1B:
+        if error & 0x1B:                            # BufferOvfl, ParityErr, ProtocolErr
+            self._note_frame("frame error", f"ErrorReg 0x{error:02X}")
             return 0, []
-        length = self._read(REG_FIFO_LEVEL)
+        length = self._read(REG_FIFO_LEVEL) & 0x7F
         return length, [self._read(REG_FIFO_DATA) for _ in range(length)]
+
+    def _note_frame(self, what: str, detail: str) -> None:
+        """Remember (and log at debug level) why a frame did not come back."""
+        self.last_frame_error = f"{what}: {detail}"
+        if self.last_frame_error != self._last_frame_error_logged:
+            self._last_frame_error_logged = self.last_frame_error
+            logger.debug("RC522 %s", self.last_frame_error)
 
     # -- card detection ----------------------------------------------------
     def _request(self) -> bool:
-        self._write(REG_TX_CONTROL, self._read(REG_TX_CONTROL) & 0x7F)
-        self._write(REG_TX_CONTROL, self._read(REG_TX_CONTROL) | 0x03)
-        self._write(REG_TX_CONTROL, self._read(REG_TX_CONTROL) & 0xFC)
-        self._set_bits(REG_TX_CONTROL, 0x03)
+        """REQA (short frame, 7 bits). The antenna is left alone here: it is
+        switched on once in _init_chip, and toggling TX1/TX2 per poll only adds
+        a chance for the field to be off at the moment the frame goes out."""
+        self._write(REG_BIT_FRAMING, 0x07)          # short frame: 7 bits
         length, _ = self._transceive([PICC_REQIDL])
+        self._write(REG_BIT_FRAMING, 0x00)          # back to a normal frame
         return length == 2
 
     def _anticoll(self) -> Optional[list[int]]:
@@ -333,6 +380,7 @@ class Rc522Reader:
         length, data = self._transceive([PICC_ANTICOLL, 0x20], wait_irq=0x30)
         self._clear_bits(REG_COLL, 0x80)
         if length != 5:
+            self._note_frame("anticollision", f"{length} bytes instead of 5")
             return None
         if data[0] ^ data[1] ^ data[2] ^ data[3] != data[4]:
             return None
@@ -358,6 +406,8 @@ class Rc522Reader:
             uid = self._anticoll()
             if uid is None:
                 return None
+            self.scans_seen += 1
+            self.last_frame_error = None
             return "".join(f"{byte:02X}" for byte in uid)
         except ReaderError:
             raise
@@ -398,6 +448,9 @@ class Rc522Reader:
             "pin_rst": self.pin_rst,
             "gpio_backend": getattr(self._gpio, "backend", "none"),
             "last_error": self.last_error,
+            "last_frame_error": self.last_frame_error,
+            "scans_seen": self.scans_seen,
+            "antenna_on": self._antenna_is_on(),
             "frequencies": "13.56 MHz ISO 14443A only - MIFARE Classic/Ultralight, NTAG. "
                            "FeliCa (Suica) and ISO 14443B are NOT supported.",
         }

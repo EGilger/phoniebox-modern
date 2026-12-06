@@ -281,6 +281,10 @@ class Context:
         last_tick = 0.0
         reader_retry_at = 0.0
         last_present: Optional[str] = None
+        #: How many polls since a card last answered - so "nothing is being
+        #: seen" can be said once in the log instead of never.
+        polls_since_scan = 0
+        idle_note_at = 0.0
         try:
             while not self._stop.is_set():
                 now = time.monotonic()
@@ -293,6 +297,21 @@ class Context:
                         if uid:
                             self.timers.activity()
                             self.engine.card_present(uid)
+                            polls_since_scan = 0
+                            logger.info("card seen: %s", uid)
+                        else:
+                            polls_since_scan += 1
+                            # Every 60 s without a single card, say so once with
+                            # what the driver last saw - that is the line to look
+                            # at when a card is held on the reader and nothing
+                            # happens.
+                            if polls_since_scan > 60 / max(0.05, loop_seconds) \
+                                    and now - idle_note_at > 60:
+                                idle_note_at = now
+                                logger.info("no card seen for 60 s (reader ok=%s, %s)",
+                                            self.reader.status().get("ok"),
+                                            getattr(self.reader, "last_frame_error", None)
+                                            or "no frame error recorded")
                         present = self.reader.present()
                         if last_present is not None and present is None:
                             self.engine.card_removed(last_present)

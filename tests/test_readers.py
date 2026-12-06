@@ -73,6 +73,8 @@ class FakeSpi:
         self.writes.append((reg, data[1]))
         if reg == 0x09:  # FIFO data
             self.fifo.append(data[1])
+        elif reg == 0x0A and data[1] & 0x80:  # FlushBuffer
+            self.fifo = []
         elif reg == 0x01 and data[1] == 0x0C:  # PCD_TRANSCEIVE
             self._transceive()
         elif reg == 0x0A:  # FIFO level write: bits 0-6 = number of bytes to send
@@ -99,6 +101,10 @@ class FakeSpi:
             uid = self.uid
             self.fifo = [uid[3], uid[4], uid[5], uid[6],
                          uid[3] ^ uid[4] ^ uid[5] ^ uid[6]]
+        else:  # nothing answers: the chip's timer runs out
+            self.registers[0x04] = 0x01  # ComIrq: TimerIRq
+            self.registers[0x06] = 0x00
+            return
         self.registers[0x04] = 0x30  # ComIrq: RxIRq + IdleIRq
         self.registers[0x06] = 0x00  # ErrorReg: no error
 
