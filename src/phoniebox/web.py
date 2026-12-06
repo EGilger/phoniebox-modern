@@ -43,6 +43,10 @@ ACTION_LABELS = {
     "volume_up": "Volume up",
     "volume_down": "Volume down",
     "play_pause": "Start / Pause",
+    "next_track": "Next track",
+    "previous_track": "Previous track",
+    "shuffle": "Shuffle",
+    "repeat": "Repeat",
 }
 
 COOKIE_NAME = "phoniebox_admin"
@@ -209,12 +213,25 @@ def create_app(context) -> FastAPI:
 
     @app.post("/api/player/next")
     def player_next():
-        engine.player.next()
+        engine.skip(1)
         return engine.status()
 
     @app.post("/api/player/previous")
     def player_previous():
-        engine.player.previous()
+        engine.skip(-1)
+        return engine.status()
+
+    @app.post("/api/player/shuffle")
+    def player_shuffle(payload: dict | None = None):
+        """``{"enabled": true|false}``, or an empty body to flip it."""
+        enabled = None if not payload or "enabled" not in payload else bool(payload["enabled"])
+        engine.set_shuffle(enabled)
+        return engine.status()
+
+    @app.post("/api/player/repeat")
+    def player_repeat(payload: dict | None = None):
+        enabled = None if not payload or "enabled" not in payload else bool(payload["enabled"])
+        engine.set_repeat(enabled)
         return engine.status()
 
     @app.post("/api/player/seek")

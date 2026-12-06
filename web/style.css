@@ -270,6 +270,16 @@ input[type="range"] {
 
 .transport { display: flex; justify-content: center; gap: 18px; padding: 6px 0; }
 
+/* Shuffle and repeat: a button that looks pressed when the setting is on. */
+.button.toggle { background: var(--surface); border: 1px solid var(--line); color: var(--muted); }
+.button.toggle[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  color: var(--accent);
+  font-weight: 600;
+}
+.mode-row { justify-content: center; padding: 2px 0 6px; }
+
 .volume-row {
   display: grid;
   grid-template-columns: auto 1fr 2.5ch;

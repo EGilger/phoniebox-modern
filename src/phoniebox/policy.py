@@ -30,12 +30,13 @@ SOURCE_KINDS = ("folder", "playlist", "radio", "podcast")
 #: Cards that do something to the player instead of playing a source: a
 #: volume card and a play/pause card. They are what makes a box usable with
 #: no phone in your hand.
-ACTION_KINDS = ("volume_up", "volume_down", "play_pause")
+ACTION_KINDS = ("volume_up", "volume_down", "play_pause",
+                "next_track", "previous_track", "shuffle", "repeat")
 ALL_KINDS = SOURCE_KINDS + ACTION_KINDS
 #: How much one placement of a volume card changes the volume.
 VOLUME_STEPS = (5, 10, 15, 20, 25)
 PLAY_MODES = ("swipe", "hold", "hold_restart")
-SECOND_SWIPE_ACTIONS = ("toggle_pause", "restart", "next_track", "ignore")
+SECOND_SWIPE_ACTIONS = ("toggle_pause", "restart", "next_track", "previous_track", "ignore")
 RESUME_POLICIES = ("resume", "restart")
 #: Sources where "resume" is meaningless (there is no position to keep).
 LIVE_KINDS = ("radio",)
@@ -51,6 +52,7 @@ class SecondSwipe(str, Enum):
     TOGGLE_PAUSE = "toggle_pause"
     RESTART = "restart"
     NEXT_TRACK = "next_track"
+    PREVIOUS_TRACK = "previous_track"
     IGNORE = "ignore"
 
 
@@ -237,6 +239,24 @@ class Stop:
 
 
 @dataclass(frozen=True)
+class Skip:
+    """Skip forward (``direction=1``) or back (``direction=-1``) one track."""
+
+    reason: str
+    direction: int = 1
+
+
+@dataclass(frozen=True)
+class ShuffleToggle:
+    reason: str
+
+
+@dataclass(frozen=True)
+class RepeatToggle:
+    reason: str
+
+
+@dataclass(frozen=True)
 class VolumeChange:
     """A volume card: turn the volume up or down by ``delta``."""
 
@@ -304,7 +324,7 @@ class ReaderState:
 
 
 def _on_action_card(cfg: CardConfig, state: ReaderState) -> object:
-    """A volume or play/pause card was placed on the reader.
+    """An action card (volume, play/pause, skip, shuffle, repeat) was placed.
 
     These cards act on the *player*, not on a source, so they never take over
     the session: a child can turn the music down and the story keeps playing
@@ -323,6 +343,15 @@ def _on_action_card(cfg: CardConfig, state: ReaderState) -> object:
         if not state.loaded:
             return NoOp(reason="play/pause card: nothing is loaded to pause")
         return TogglePause(reason="play/pause card")
+    if kind in ("next_track", "previous_track"):
+        if not state.loaded:
+            return NoOp(reason=f"{kind.replace('_', ' ')} card: nothing is loaded to skip")
+        return Skip(reason=f"{kind.replace('_', ' ')} card",
+                    direction=1 if kind == "next_track" else -1)
+    if kind == "shuffle":
+        return ShuffleToggle(reason="shuffle card")
+    if kind == "repeat":
+        return RepeatToggle(reason="repeat card")
     raise ValueError(f"not an action card: {kind!r}")
 
 
@@ -376,6 +405,8 @@ def on_card_present(
         return Restart(reason="second swipe: restart")
     if is_active and cfg.second_swipe == SecondSwipe.NEXT_TRACK.value:
         return NextTrack(reason="second swipe: next track")
+    if is_active and cfg.second_swipe == SecondSwipe.PREVIOUS_TRACK.value:
+        return Skip(reason="second swipe: previous track", direction=-1)
 
     # 4. first presentation
     track_index, position = _first_track_position(progress, cfg)
@@ -496,7 +527,7 @@ def card_warnings(cfg: CardConfig) -> list[Warning]:
                 field="kind",
                 message=(
                     "This card changes the player instead of playing something, so "
-                    "resume, play mode and shuffle have no effect on it."
+                    "resume, play mode, shuffle and repeat have no effect on it."
                 ),
             )
         )

@@ -32,6 +32,8 @@ class PlayerStatus:
     uri: str = ""
     volume: int = 0
     playlist_length: int = 0
+    shuffle: bool = False
+    repeat: bool = False
 
     @property
     def playing(self) -> bool:
@@ -53,6 +55,8 @@ class PlayerStatus:
             "uri": self.uri,
             "volume": self.volume,
             "playlist_length": self.playlist_length,
+            "shuffle": self.shuffle,
+            "repeat": self.repeat,
         }
 
 
@@ -207,6 +211,8 @@ class FakePlayer:
             uri=self.uris[self.track_index] if self.uris else "",
             volume=self.volume,
             playlist_length=len(self.uris),
+            shuffle=self.shuffle,
+            repeat=self.repeat,
         )
 
 
@@ -314,6 +320,9 @@ class MpdPlayer:
         status = self._call("status") or {}
         current = self._call("currentsong") or {}
         state = status.get("state", "stop")
+        # MPD reports random/repeat only when they are on; absent means off.
+        shuffle = bool(int(status.get("random", 0)))
+        repeat = bool(int(status.get("repeat", 0)))
         return PlayerStatus(
             state=state,
             track_index=int(status.get("song", current.get("pos", 0)) or 0),
@@ -325,4 +334,6 @@ class MpdPlayer:
             uri=current.get("file", ""),
             volume=int(status.get("volume", 0) or 0),
             playlist_length=int(status.get("playlistlength", 0) or 0),
+            shuffle=shuffle,
+            repeat=repeat,
         )

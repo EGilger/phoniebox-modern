@@ -203,6 +203,15 @@ class PlaybackEngine:
             return {"action": "play", "reason": action.reason, "track_index": action.track_index,
                     "position": action.position}
 
+        if isinstance(action, policy.Skip):
+            return self.skip(1 if action.direction > 0 else -1)
+
+        if isinstance(action, policy.ShuffleToggle):
+            return self.set_shuffle(None)
+
+        if isinstance(action, policy.RepeatToggle):
+            return self.set_repeat(None)
+
         if isinstance(action, policy.VolumeChange):
             before = self.player.get_status().volume
             after = self.set_volume(before + action.delta)
@@ -255,6 +264,49 @@ class PlaybackEngine:
             return {"action": "next", "track_index": status.track_index}
 
         raise TypeError(f"unhandled action {action!r}")
+
+    # -- session controls --------------------------------------------------
+    def skip(self, direction: int) -> dict:
+        """Next (``direction=1``) or previous (``direction=-1``) track.
+
+        Used by the transport buttons, the action cards and the second-swipe
+        option, so all three go through one place that saves the position and
+        refuses to lie about an empty session.
+        """
+        with self._lock:
+            if not self.session_tracks:
+                return {"action": "noop", "reason": "nothing loaded"}
+            if direction > 0:
+                self.player.next()
+            else:
+                self.player.previous()
+            status = self.player.get_status()
+            self._save_position(status, force=True)
+            self._emit("next" if direction > 0 else "previous",
+                       "skipped by the user", uid=self.active_uid,
+                       track_index=status.track_index)
+            return {"action": "next" if direction > 0 else "previous",
+                    "track_index": status.track_index}
+
+    def set_shuffle(self, enabled: Optional[bool] = None) -> dict:
+        """Turn shuffle on or off; ``None`` flips it."""
+        with self._lock:
+            current = bool(self.player.get_status().shuffle)
+            value = (not current) if enabled is None else bool(enabled)
+            self.player.set_shuffle(value)
+            self._emit("shuffle", f"shuffle {'on' if value else 'off'}",
+                       uid=self.active_uid, shuffle=value)
+            return {"shuffle": value}
+
+    def set_repeat(self, enabled: Optional[bool] = None) -> dict:
+        """Repeat the session (whole queue) on or off; ``None`` flips it."""
+        with self._lock:
+            current = bool(self.player.get_status().repeat)
+            value = (not current) if enabled is None else bool(enabled)
+            self.player.set_repeat(value)
+            self._emit("repeat", f"repeat {'on' if value else 'off'}",
+                       uid=self.active_uid, repeat=value)
+            return {"repeat": value}
 
     # -- housekeeping ------------------------------------------------------
     def play_source(self, kind: str, target: str, *, label: str = "",
@@ -333,6 +385,11 @@ class PlaybackEngine:
                 "active_title": record.title if record else self.preview_label,
                 "active_target": record.target if record else self.preview_label,
                 "source": "ui" if self.active_uid == PREVIEW_UID else "card",
+                "controls": {
+                    "can_skip": bool(self.session_tracks),
+                    "shuffle": bool(status.shuffle),
+                    "repeat": bool(status.repeat),
+                },
                 "last_scanned_uid": self.last_scanned_uid,
                 "last_action": self.last_action,
                 "max_volume": min(

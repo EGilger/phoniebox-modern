@@ -15,11 +15,15 @@ from phoniebox.daemon import Context
 from phoniebox.paths import Paths
 from phoniebox.policy import (
     ACTION_KINDS,
+    EMPTY_PROGRESS,
     Card,
     CardConfig,
     Defaults,
     NoOp,
     ReaderState,
+    RepeatToggle,
+    ShuffleToggle,
+    Skip,
     TogglePause,
     VolumeChange,
     on_card_present,
@@ -43,10 +47,44 @@ def state(loaded=True, playing=True, active_uid="A1B2C3D4"):
 # ---------------------------------------------------------------------------
 # the rules
 # ---------------------------------------------------------------------------
-def test_the_three_action_kinds_exist():
-    assert ACTION_KINDS == ("volume_up", "volume_down", "play_pause")
+def test_the_action_kinds_exist():
+    assert ACTION_KINDS == (
+        "volume_up", "volume_down", "play_pause",
+        "next_track", "previous_track", "shuffle", "repeat",
+    )
     for kind in ACTION_KINDS:
         assert Card(uid="11111111", kind=kind).kind == kind
+
+
+@pytest.mark.parametrize("kind,direction", [("next_track", 1), ("previous_track", -1)])
+def test_skip_action_cards(kind, direction):
+    cfg = config(kind)
+    action = on_card_present(cfg, state(loaded=True))
+    assert isinstance(action, Skip)
+    assert action.direction == direction
+
+
+@pytest.mark.parametrize("kind", ["next_track", "previous_track"])
+def test_skip_action_cards_do_nothing_without_a_session(kind):
+    cfg = config(kind)
+    assert isinstance(on_card_present(cfg, state(loaded=False)), NoOp)
+
+
+@pytest.mark.parametrize("kind,action_type", [("shuffle", ShuffleToggle), ("repeat", RepeatToggle)])
+def test_shuffle_and_repeat_cards_flip_a_setting(kind, action_type):
+    cfg = config(kind)
+    assert isinstance(on_card_present(cfg, state()), action_type)
+
+
+def test_second_swipe_previous_track():
+    cfg = CardConfig(
+        card=Card(uid="11111111", kind="folder", target="x", second_swipe="previous_track"),
+        mode="swipe", resume="restart", second_swipe="previous_track",
+        shuffle=False, repeat=False,
+    )
+    action = on_card_present(cfg, state(active_uid="11111111", loaded=True, playing=True),
+                             EMPTY_PROGRESS)
+    assert isinstance(action, Skip) and action.direction == -1
 
 
 @pytest.mark.parametrize("kind,delta", [("volume_up", 10), ("volume_down", -10)])

@@ -112,3 +112,49 @@ def test_a_real_card_swipe_takes_over_from_a_preview(client):
     # the card has no name, so its target is what the UI shows
     assert status["active_target"] == "Kids/Peppa"
     assert status["active_title"] == ""
+
+
+# ---------------------------------------------------------------------------
+# session controls: skip, shuffle, repeat
+# ---------------------------------------------------------------------------
+def test_skip_moves_through_the_session(client):
+    _http, ctx = client
+    ctx.engine.play_source("tracks", "session", tracks=["a.mp3", "b.mp3", "c.mp3"])
+    assert ctx.engine.skip(1)["track_index"] == 1
+    assert ctx.engine.skip(1)["track_index"] == 2
+    assert ctx.engine.skip(-1)["track_index"] == 1
+
+
+def test_skip_with_nothing_loaded_does_nothing(client):
+    _http, ctx = client
+    assert ctx.engine.skip(1)["action"] == "noop"
+
+
+def test_shuffle_and_repeat_toggle_and_are_reported(client):
+    _http, ctx = client
+    ctx.engine.play_source("tracks", "session", tracks=["a.mp3", "b.mp3"])
+    assert ctx.engine.set_shuffle()["shuffle"] is True
+    assert ctx.engine.status()["controls"]["shuffle"] is True
+    assert ctx.engine.set_shuffle()["shuffle"] is False
+    assert ctx.engine.set_repeat(True)["repeat"] is True
+    assert ctx.engine.status()["controls"]["repeat"] is True
+    assert ctx.engine.status()["controls"]["can_skip"] is True
+
+
+def test_the_player_reports_its_own_shuffle_and_repeat(client):
+    """The UI lights the buttons from the player, not from what it asked for."""
+    _http, ctx = client
+    ctx.engine.play_source("tracks", "session", tracks=["a.mp3", "b.mp3"])
+    ctx.engine.player.set_shuffle(True)
+    ctx.engine.player.set_repeat(True)
+    status = ctx.engine.player.get_status().to_dict()
+    assert status["shuffle"] is True and status["repeat"] is True
+
+
+def test_the_skip_endpoints_work(client):
+    http, _ctx = client
+    http.post("/api/player/play-source", json={"kind": "folder", "target": "Kids/Peppa"})
+    assert http.post("/api/player/next").json()["player"]["track_index"] == 1
+    assert http.post("/api/player/previous").json()["player"]["track_index"] == 0
+    assert http.post("/api/player/shuffle", json={}).json()["controls"]["shuffle"] is True
+    assert http.post("/api/player/repeat", json={"enabled": True}).json()["controls"]["repeat"] is True

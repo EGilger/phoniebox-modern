@@ -388,10 +388,30 @@ function renderKid(main) {
         el('span', { id: 'np-elapsed', text: formatTime(player.player?.elapsed || 0) }),
         el('span', { id: 'np-duration', text: formatTime(player.player?.duration || 0) }))));
 
+  const playing = (player.player || {}).state === 'play';
+  const toggleButton = button(playing ? '⏸' : '▶', 'Play or pause',
+    () => playerAction('/api/player/toggle'), 'big round primary', 'play-toggle');
+  toggleButton.dataset.state = playing ? 'play' : 'pause';
   const controls = el('div', { class: 'transport' },
     button('⏮', 'Previous track', () => playerAction('/api/player/previous'), 'big round'),
-    button('▶︎ / ⏸', 'Play or pause', () => playerAction('/api/player/toggle'), 'big round primary', 'play-toggle'),
+    toggleButton,
     button('⏭', 'Next track', () => playerAction('/api/player/next'), 'big round'));
+
+  // Shuffle and repeat: the same two options a card can have, reachable with
+  // the phone in your hand. They show the player's own state, not a guess.
+  const shuffleButton = el('button', {
+    class: 'button small toggle', type: 'button', id: 'shuffle-toggle',
+    'aria-pressed': player.controls && player.controls.shuffle ? 'true' : 'false',
+    text: 'Shuffle',
+    onclick: () => playerAction('/api/player/shuffle', {}),
+  });
+  const repeatButton = el('button', {
+    class: 'button small toggle', type: 'button', id: 'repeat-toggle',
+    'aria-pressed': player.controls && player.controls.repeat ? 'true' : 'false',
+    text: 'Repeat',
+    onclick: () => playerAction('/api/player/repeat', {}),
+  });
+  const modeRow = el('div', { class: 'row wrap gap mode-row' }, shuffleButton, repeatButton);
 
   const volumeMax = Math.min(Number(player.max_volume ?? 60), 100);
   const volumeRow = el('div', { class: 'volume-row' },
@@ -431,6 +451,7 @@ function renderKid(main) {
   main.append(
     status,
     controls,
+    modeRow,
     volumeRow,
     el('div', { class: 'card' },
       el('h2', { text: 'Cards' }),
@@ -467,8 +488,18 @@ function updateKidLive() {
   if (duration) duration.textContent = formatTime(p.duration);
   const fill = $('#np-fill');
   if (fill) fill.style.width = p.duration ? `${Math.min(100, (p.elapsed / p.duration) * 100)}%` : '0%';
+  const shuffleButton = $('#shuffle-toggle');
+  if (shuffleButton) shuffleButton.setAttribute('aria-pressed', player.controls && player.controls.shuffle ? 'true' : 'false');
+  const repeatButton = $('#repeat-toggle');
+  if (repeatButton) repeatButton.setAttribute('aria-pressed', player.controls && player.controls.repeat ? 'true' : 'false');
   const toggle = $('#play-toggle');
-  if (toggle) toggle.textContent = p.state === 'play' ? '⏸' : '▶︎';
+  if (toggle) {
+    // Show what pressing it does: a pause sign while it plays, a play sign while paused.
+    const playing = p.state === 'play';
+    toggle.textContent = playing ? '⏸' : '▶';
+    toggle.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    toggle.dataset.state = playing ? 'play' : 'pause';
+  }
   const slider = $('#kid-volume');
   if (slider && document.activeElement !== slider) {
     slider.max = String(Math.min(Number(player.max_volume ?? 60), 100));
@@ -505,9 +536,9 @@ async function kidPatch(patch) {
   }
 }
 
-async function playerAction(path) {
+async function playerAction(path, body = {}) {
   try {
-    state.player = await api.post(path, {});
+    state.player = await api.post(path, body || {});
     updateLive();
   } catch (error) {
     toast(describeError(error), 'error');
@@ -985,14 +1016,33 @@ function confirmDialog(title, message, confirmLabel = 'OK') {
 
 // -------------------------------------------------------------------- cards
 
-const ACTION_LABELS = { volume_up: 'Volume up', volume_down: 'Volume down', play_pause: 'Start / Pause' };
-const ACTION_KIND_LIST = ['volume_up', 'volume_down', 'play_pause'];
+const ACTION_LABELS = {
+  volume_up: 'Volume up', volume_down: 'Volume down', play_pause: 'Start / Pause',
+  next_track: 'Next track', previous_track: 'Previous track', shuffle: 'Shuffle', repeat: 'Repeat',
+};
+const ACTION_KIND_LIST = ['volume_up', 'volume_down', 'play_pause', 'next_track', 'previous_track', 'shuffle', 'repeat'];
+/** What each action card does, in one line - used in the dialog and on the row. */
+const ACTION_HELP = {
+  volume_up: 'Turns the volume up every time it is swiped. It needs no music of its own.',
+  volume_down: 'Turns the volume down every time it is swiped. It needs no music of its own.',
+  play_pause: 'Starts and pauses whatever is playing. It needs no music of its own.',
+  next_track: 'Skips to the next track. It needs no music of its own.',
+  previous_track: 'Goes back to the previous track. It needs no music of its own.',
+  shuffle: 'Switches shuffle on and off. It needs no music of its own.',
+  repeat: 'Switches repeat on and off. It needs no music of its own.',
+};
 const KIND_LABELS = { folder: 'Music folder', playlist: 'Playlist', radio: 'Web radio', podcast: 'Podcast', ...ACTION_LABELS };
 /** One line describing what an action card does. */
 function actionDescription(card) {
-  if (card.kind === 'play_pause') return 'Swiping this card starts and pauses what is playing.';
   const step = card.volume_step || 10;
-  return `Swiping this card turns the volume ${card.kind === 'volume_up' ? 'up' : 'down'} by ${step}%.`;
+  if (card.kind === 'volume_up') return `Swiping this card turns the volume up by ${step}%.`;
+  if (card.kind === 'volume_down') return `Swiping this card turns the volume down by ${step}%.`;
+  if (card.kind === 'play_pause') return 'Swiping this card starts and pauses what is playing.';
+  if (card.kind === 'next_track') return 'Swiping this card skips to the next track.';
+  if (card.kind === 'previous_track') return 'Swiping this card goes back to the previous track.';
+  if (card.kind === 'shuffle') return 'Swiping this card switches shuffle on and off.';
+  if (card.kind === 'repeat') return 'Swiping this card switches repeat on and off.';
+  return '';
 }
 
 const MODE_LABELS = { swipe: 'Swipe to start', hold: 'Hold on the box', hold_restart: 'Hold, restart track' };
@@ -1119,7 +1169,10 @@ async function addCardDialog(presetUid = '') {
 
   const kindSelect = el('select', { class: 'text-input', id: 'add-kind', 'aria-label': 'What the card plays' },
     [['folder', 'Music folder'], ['playlist', 'Playlist'], ['radio', 'Web radio'], ['podcast', 'Podcast'],
-      ['volume_up', 'Volume up (no music)'], ['volume_down', 'Volume down (no music)'], ['play_pause', 'Start / Pause (no music)']]
+      ['volume_up', 'Volume up (no music)'], ['volume_down', 'Volume down (no music)'],
+      ['play_pause', 'Start / Pause (no music)'], ['next_track', 'Next track (no music)'],
+      ['previous_track', 'Previous track (no music)'], ['shuffle', 'Shuffle on / off (no music)'],
+      ['repeat', 'Repeat on / off (no music)']]
       .map(([value, label]) => el('option', { value, text: label })));
 
   // Only a volume card has a step; it is hidden for every other kind.
@@ -1150,7 +1203,7 @@ async function addCardDialog(presetUid = '') {
   const resumeWrap = labeled('Where to start', resumeSelect);
   const modeWrap = labeled('When the card comes off the box', modeSelect);
 
-  const ACTION_KINDS = ['volume_up', 'volume_down', 'play_pause'];
+  const ACTION_KINDS = ACTION_KIND_LIST;
   const renderTarget = () => {
     const kind = kindSelect.value;
     targetWrap.replaceChildren();
@@ -1160,10 +1213,7 @@ async function addCardDialog(presetUid = '') {
     resumeWrap.hidden = isAction;
     modeWrap.hidden = isAction;
     if (isAction) {
-      const what = kind === 'play_pause'
-        ? 'This card starts and pauses whatever is playing. It needs no music of its own.'
-        : 'This card turns the volume up or down by the step below, every time it is swiped. It needs no music of its own.';
-      targetWrap.append(el('p', { class: 'muted small', text: what }));
+      targetWrap.append(el('p', { class: 'muted small', text: ACTION_HELP[kind] || '' }));
     } else if (kind === 'folder') {
       targetWrap.append(folders.length ? labeled('Folder', folderSelect)
         : el('p', { class: 'warn-card small', text: 'The library has no folders yet. Create one on the Library page first.' }));
@@ -1328,7 +1378,9 @@ async function editCard(card) {
     return;
   }
 
-  const kindSelect = el('select', { class: 'text-input', 'aria-label': 'Kind of content' },
+  // An action card's kind is its whole job, so it is chosen here too - a card
+  // that was saved as "volume up" can be turned into a "next track" card.
+  const kindSelect = el('select', { class: 'text-input', id: 'card-kind', 'aria-label': 'Kind of content' },
     Object.entries(KIND_LABELS).map(([value, label]) => el('option', { value, text: label, selected: card.kind === value })));
   const targetWrap = el('div', { class: 'stack' });
   const warningBox = el('div', { class: 'warn-card small', hidden: true });
