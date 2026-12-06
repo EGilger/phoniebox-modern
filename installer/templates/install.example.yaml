@@ -44,6 +44,11 @@ web_port: 8080
 # Leave empty: set the parent PIN in the web UI on first run.
 parent_pin: ""
 
+# --- Bluetooth -------------------------------------------------------------
+# The Audio page pairs headphones through BlueZ; nothing to set here. The
+# installer adds bluez, dbus and the dbus-next package so the panel works.
+# A speaker paired in advance can be named above (bluetooth_mac).
+
 # --- Samba -----------------------------------------------------------------
 samba_enabled: true
 samba_user: phoniebox

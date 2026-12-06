@@ -100,6 +100,46 @@ installer add `dtparam=spi=on` to `/boot/firmware/config.txt` and reboot.
 I2S amplifier (MAX98357A), for reference: DIN → GPIO21 (pin 40), BCLK → GPIO18
 (pin 12), LRC → GPIO19 (pin 35), Vin → 5 V, GND → GND.
 
+## Reinstalling from scratch
+
+A normal re-run repairs what is missing and keeps your cards, settings and
+music. For a clean start - the one to use after an OS reflash, or when the
+config has got tangled:
+
+```bash
+# on the Pi, with the repo in ~/phoniebox-modern
+sudo bash installer/uninstall.sh              # stops the services, keeps the files
+sudo bash installer/install.sh --wipe         # deletes venv, config and logs, then installs
+sudo reboot                                   # SPI, audio and the hostname are read at boot
+```
+
+`--wipe` asks before deleting anything, and never touches `shared/audio` (your
+music) or `shared/playlists`. Add `--wipe-music` if you want those gone too - it
+asks a second time.
+
+Unattended, from a config file (`installer/templates/install.example.yaml`):
+
+```bash
+sudo bash installer/install.sh --config box.yaml --wipe --yes
+```
+
+**After a reflash**, the things that do not live in the install folder and must
+be re-checked:
+
+| | |
+|---|---|
+| SPI | `dtparam=spi=on` in `/boot/firmware/config.txt` - the installer adds it, a reboot applies it |
+| RC522 wiring | SDA 24, SCK 23, MOSI 19, MISO 21, 3.3V 1, GND 6, RST 22 (BCM 25) - see the wiring table above |
+| Hostname | `<name>.local` needs avahi running; the installer sets it |
+| Music | copy `shared/audio` back from your backup, or from the Samba share |
+| Cards | `config/cards.yaml` - restore it from a backup, or re-add the cards in the UI |
+| Parent PIN | not in a backup by design: set a new one on first run |
+| Jack volume | back to ~40 % after a fresh install - raise it on Settings > Audio |
+| Bluetooth | pair the headphones again on Settings > Audio |
+
+Verify with `sudo bash hardware-tests/run.sh` before trusting the box with a
+child: it checks SPI, the RC522, audio and the web server one by one.
+
 ## Sound: the jack is quiet, and Bluetooth headphones
 
 **The 3.5 mm jack sounds quiet.** The player (MPD) runs with `mixer_type

@@ -17,6 +17,8 @@ REPO=$(cd -- "$HERE/.." && pwd)
 
 # shellcheck source=lib/common.sh
 . "$HERE/lib/common.sh"
+# shellcheck source=lib/config-keys.sh
+. "$HERE/lib/config-keys.sh"
 
 ASSUME_YES=0
 CHECK_ONLY=0
@@ -25,6 +27,8 @@ CONFIG_FILE=""
 RESET_CONFIG=0
 SKIP_SAMBA=0
 SKIP_MDNS=0
+WIPE=0
+WIPE_MUSIC=0
 
 usage() {
     cat <<'EOF'
@@ -35,8 +39,11 @@ Usage: sudo installer/install.sh [options]
   --yes               non-interactive: take the defaults for anything not answered
   --offline           do not install apt packages (assume they are present)
   --reset-config      copy the settings templates over config/ (a backup is written first)
+  --wipe              delete config/, logs/ and the venv first: a clean install.
+                      shared/audio and shared/playlists are kept unless --wipe-music
   --no-samba          do not configure the Samba music share
   --no-mdns           do not set the hostname / enable avahi
+  --wipe-music        with --wipe: delete the music library too (asks first)
   --home DIR          install to DIR (default /home/phoniebox/phoniebox)
   -h, --help          this text
 
@@ -52,6 +59,8 @@ while [ $# -gt 0 ]; do
         --reset-config) RESET_CONFIG=1 ;;
         --no-samba)     SKIP_SAMBA=1 ;;
         --no-mdns)      SKIP_MDNS=1 ;;
+        --wipe)         WIPE=1 ;;
+        --wipe-music)   WIPE=1; WIPE_MUSIC=1 ;;
         --config)       shift; CONFIG_FILE="${1:-}" ;;
         --config=*)     CONFIG_FILE="${1#*=}" ;;
         --home)         shift; PB_HOME="${1:-}" ;;
@@ -113,10 +122,7 @@ load_config_file() {
     local file="$1" key value
     [ -r "$file" ] || die "cannot read config file '$file'"
 
-    local known_keys=" box_name mdns_hostname timezone language home service_user
-        audio_output usb_device_name i2s_overlay bluetooth_mac startup_volume max_volume
-        reader_type spi_bus spi_device pin_rst pin_irq web_port parent_pin
-        samba_enabled samba_user samba_password "
+    local known_keys=" $PB_CONFIG_KEYS "
 
     # Reject unknown keys: a typo must not silently disable a feature.
     while IFS= read -r line; do
@@ -325,6 +331,34 @@ install_packages() {
     return 0
 }
 
+# A clean install: remove what the installer generates, keep what the user made.
+# The music library and the playlists are never touched unless --wipe-music is
+# given, and even then only after a yes.
+wipe_install() {
+    [ "$WIPE" = "1" ] || return 0
+    step "Clean install (--wipe)"
+    if ! confirm "Delete $PB_HOME/venv, $PB_HOME/config and $PB_HOME/logs? Cards, settings and the PIN go with them." n; then
+        info "nothing deleted - carrying on as a repair install"
+        WIPE=0
+        return 0
+    fi
+    local target
+    for target in venv config logs backups; do
+        [ -e "$PB_HOME/$target" ] || continue
+        rm -rf "${PB_HOME:?}/$target" && ok "removed $PB_HOME/$target"
+    done
+    if [ "$WIPE_MUSIC" = "1" ]; then
+        if confirm "Also delete the music library $PB_HOME/shared/audio and the playlists?" n; then
+            rm -rf "${PB_HOME:?}/shared/audio" "${PB_HOME:?}/shared/playlists" && ok "removed the music library"
+        else
+            info "kept the music library"
+        fi
+    else
+        info "music library kept ($PB_HOME/shared/audio)"
+    fi
+    return 0
+}
+
 create_user_and_dirs() {
     step "User and folders"
     if ! ensure_user "$SERVICE_USER" "$PB_HOME"; then
@@ -425,13 +459,20 @@ write_configs() {
 
     # --- cards.yaml --------------------------------------------------------
     if [ ! -f "$config/cards.yaml" ]; then
-        printf '# Card database - edited by the web UI.\n#\n# cards:\n#   A1B2C3D4:\n#     kind: folder          # folder | playlist | radio | podcast\n#     target: Kids/Peppa\n#     title: Peppa\n#     mode: hold            # swipe | hold | hold_restart\n#     resume: resume        # resume | restart\n#     second_swipe: toggle_pause  # toggle_pause | restart | next_track | ignore\n#     shuffle: false\n#     repeat: false\ncards: {}\n' >"$config/cards.yaml"
+        printf '# Card database - edited by the web UI.\n#\n# cards:\n#   A1B2C3D4:\n#     kind: folder          # folder | playlist | radio | podcast\n#     target: Kids/Peppa\n#     title: Peppa\n#     mode: hold            # swipe | hold | hold_restart\n#     resume: resume        # resume | restart\n#     second_swipe: toggle_pause  # toggle_pause | restart | next_track | previous_track | ignore
+#     volume_step: 10       # action cards only: volume_up | volume_down
+#   A card with no target is an action card: volume_up, volume_down, play_pause,
+#   next_track, previous_track, shuffle, repeat.\n#     shuffle: false\n#     repeat: false\ncards: {}\n' >"$config/cards.yaml"
         ok "wrote cards.yaml"
     else
         info "cards.yaml exists - kept"
     fi
 
     # --- mpd.conf ----------------------------------------------------------
+    # Software mixing is deliberate: MPD's volume is the one the app controls,
+    # and it never touches the card's hardware mixer. The 3.5 mm jack therefore
+    # keeps its own level, which the Audio page reads and sets (it powers up at
+    # about 40 % - that is why a fresh box sounds quiet).
     if [ ! -f "$config/mpd.conf" ]; then
         render_template "$HERE/templates/mpd.conf" "$config/mpd.conf" "HOME_DIR=$PB_HOME" \
             || { fail "cannot write mpd.conf"; return 1; }
@@ -439,6 +480,22 @@ write_configs() {
     else
         info "mpd.conf exists - kept"
     fi
+    # ALSA default must exist before MPD starts, or MPD plays to nothing. The
+    # app keeps this file up to date afterwards (Settings > Audio); here it only
+    # gets a first version. MPD runs with $HOME=$PB_HOME, so ALSA reads this one.
+    if [ ! -f "$PB_HOME/.asoundrc" ]; then
+        case "$AUDIO_OUTPUT" in
+            usb|i2s)
+                info "asoundrc is written by the app once the sound card is visible - open Settings > Audio" ;;
+            *)
+                printf '# Written by the phoniebox installer: ALSA default = the onboard 3.5 mm jack.\npcm.!default {\n    type hw\n    card 0\n}\nctl.!default {\n    type hw\n    card 0\n}\n' >"$PB_HOME/.asoundrc" \
+                    && ok "wrote .asoundrc (ALSA default -> card 0)" ;;
+        esac
+    else
+        info ".asoundrc exists - kept"
+    fi
+    # ~/.asoundrc is read by ALSA through $HOME, and systemd's HOME for the
+    # service is $PB_HOME, so no copy in /root is needed or wanted.
 
     # --- parent PIN --------------------------------------------------------
     if [ -n "$PARENT_PIN" ] && [ ! -f "$config/.pin-set" ]; then
@@ -674,6 +731,9 @@ print_summary() {
     fi
     say ""
     say "  Next: open the web UI, set the parent PIN, then scan a card on the Test page."
+    if [ "$AUDIO_OUTPUT" = "jack" ]; then
+        say "  The 3.5 mm jack starts at about 40 % - raise it on Settings > Audio if it sounds quiet."
+    fi
     say "  Hardware checklist: docs/HARDWARE-TEST-CHECKLIST.md"
     if in_tmux; then
         say ""
@@ -722,6 +782,7 @@ main() {
     [ -n "$(boot_config_path)" ] && boot_before=$(md5sum "$(boot_config_path)" 2>/dev/null | awk '{print $1}')
 
     install_packages || exit 2
+    wipe_install || exit 2
     create_user_and_dirs || exit 2
     create_venv || exit 2
     write_configs || exit 2
